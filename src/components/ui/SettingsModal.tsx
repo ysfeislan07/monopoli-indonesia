@@ -14,7 +14,6 @@ import {
 import { useEffect, useState } from 'react';
 import type {
   AnimationSpeed,
-  AutoRollOption,
   GameSettings,
   GraphicsQuality,
   PlayerPanelPosition,
@@ -117,13 +116,6 @@ export function SettingsModal({
   const speedOptions: { value: AnimationSpeed; label: string }[] = [
     { value: 1, label: 'Normal (1×)' },
     { value: 1.5, label: 'Cepat (1.5×)' },
-  ];
-
-  const autoRollOptions: { value: AutoRollOption; label: string }[] = [
-    { value: 5, label: '5 detik' },
-    { value: 10, label: '10 detik' },
-    { value: 15, label: '15 detik' },
-    { value: 0, label: 'Nonaktif' },
   ];
 
   const activeGraphicsHint =
@@ -499,31 +491,6 @@ export function SettingsModal({
                     />
                   </div>
                 </div>
-              </div>
-
-              <div>
-                <div className="mb-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#5c4835]">
-                  Timer Auto-Roll Giliran Pemain
-                </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {autoRollOptions.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => onChange({ autoRollSeconds: opt.value })}
-                      className={`rounded-lg px-2.5 py-2 text-xs font-extrabold tabular-nums ${
-                        settings.autoRollSeconds === opt.value
-                          ? 'btn-bevel-emerald'
-                          : 'btn-bevel-parchment'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-1.5 text-[11px] text-[#6e563a]">
-                  Otomatis melempar dadu jika pemain tidak menekan tombol sebelum waktu habis.
-                </p>
               </div>
 
               {/* PC Keyboard Shortcuts Legend */}

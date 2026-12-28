@@ -66,7 +66,7 @@ const RULE_SECTIONS: RuleSection[] = [
       {
         label: 'Timer Auto-Roll Giliran',
         detail:
-          'Saat giliran pemain manusia dimulai, hitung mundur berjalan (bawaan 10 detik; dapat diatur ke 5s, 10s, 15s, atau Nonaktif di Pengaturan). Jika waktu habis, sistem otomatis melempar dadu.',
+          'Saat giliran pemain manusia dimulai, hitung mundur berjalan (bawaan 10 detik; dapat diatur ke 5s, 10s, 15s, atau Nonaktif di layar Setup sebelum mulai). Jika waktu habis, sistem otomatis melempar dadu.',
       },
       {
         label: 'Countdown 10 Detik pada Modal Aksi',

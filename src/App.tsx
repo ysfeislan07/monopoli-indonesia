@@ -31,6 +31,7 @@ import {
 } from './data/boardData';
 import type {
   AuctionState,
+  AutoRollOption,
   BoardSpecialEffect,
   BottomPanelTab,
   CameraPreset,
@@ -366,7 +367,8 @@ export default function App() {
 
   const handleStartGame = (
     configs: PlayerSetupConfig[],
-    rules: GameRulesConfig
+    rules: GameRulesConfig,
+    autoRollSeconds: AutoRollOption
   ) => {
     clearTimers();
     const initial = createInitialPlayers(configs);
@@ -406,7 +408,8 @@ export default function App() {
     clearSavedMatch();
     setSavedMatch(null);
     setRollPromptKey((k) => k + 1);
-    setAutoRollTimeLeft(AUTO_ROLL_SECONDS);
+    updateSettings({ autoRollSeconds });
+    setAutoRollTimeLeft(autoRollSeconds || AUTO_ROLL_SECONDS);
     setGameRules(rules);
     setTargetWinnerId(null);
     if (rules.durationMinutes !== null) {
@@ -3215,6 +3218,7 @@ export default function App() {
         <SetupOverlay
           savedMatch={savedMatch}
           hallOfFameCount={hallOfFame.totalMatches}
+          initialAutoRollSeconds={settings.autoRollSeconds}
           onResumeMatch={handleResumeMatch}
           onDiscardSavedMatch={handleDiscardSavedMatch}
           onOpenRules={() => setHasAcceptedRules(false)}

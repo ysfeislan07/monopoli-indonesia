@@ -1,4 +1,4 @@
-import { BookOpen, Bot, Clock, Cpu, Newspaper, Play, RotateCcw, Target, Trash2, Trophy, Users, Wallet } from 'lucide-react';
+import { BookOpen, Bot, Clock, Cpu, Newspaper, Play, RotateCcw, Target, Timer, Trash2, Trophy, Users, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import {
   COLOR_OPTIONS,
@@ -7,6 +7,7 @@ import {
   STARTING_MONEY,
 } from '../../data/boardData';
 import type {
+  AutoRollOption,
   BotDifficulty,
   GameRulesConfig,
   PlayerSetupConfig,
@@ -17,11 +18,16 @@ import { formatRupiah } from '../../utils/format';
 interface SetupOverlayProps {
   savedMatch?: SavedMatchSnapshot | null;
   hallOfFameCount?: number;
+  initialAutoRollSeconds?: AutoRollOption;
   onResumeMatch?: () => void;
   onDiscardSavedMatch?: () => void;
   onOpenRules?: () => void;
   onOpenHallOfFame?: () => void;
-  onStartGame: (configs: PlayerSetupConfig[], rules: GameRulesConfig) => void;
+  onStartGame: (
+    configs: PlayerSetupConfig[],
+    rules: GameRulesConfig,
+    autoRollSeconds: AutoRollOption
+  ) => void;
 }
 
 type DurationPreset = '10' | '20' | '30' | '45' | '60' | 'custom' | 'unlimited';
@@ -44,9 +50,17 @@ const MONEY_PRESETS: { amount: number; label: string }[] = [
   { amount: 5_000_000, label: 'Rp5jt' },
 ];
 
+const AUTO_ROLL_OPTIONS: { value: AutoRollOption; label: string }[] = [
+  { value: 5, label: '5 detik' },
+  { value: 10, label: '10 detik' },
+  { value: 15, label: '15 detik' },
+  { value: 0, label: 'Nonaktif' },
+];
+
 export function SetupOverlay({
   savedMatch,
   hallOfFameCount = 0,
+  initialAutoRollSeconds = 10,
   onResumeMatch,
   onDiscardSavedMatch,
   onOpenRules,
@@ -72,6 +86,9 @@ export function SetupOverlay({
   const [targetMoney, setTargetMoney] = useState<number>(3_000_000);
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('normal');
   const [enableGlobalEvents, setEnableGlobalEvents] = useState<boolean>(true);
+  const [autoRollSeconds, setAutoRollSeconds] = useState<AutoRollOption>(
+    initialAutoRollSeconds
+  );
 
   const handleModeChange = (nextMode: 'pass_and_play' | 'vs_bot') => {
     setMode(nextMode);
@@ -127,7 +144,8 @@ export function SetupOverlay({
         name: p.name.trim() || `Pemain ${i + 1}`,
         startingMoney: Math.max(50_000, p.startingMoney || STARTING_MONEY),
       })),
-      rules
+      rules,
+      autoRollSeconds
     );
   };
 
@@ -492,6 +510,33 @@ export function SetupOverlay({
               <span className="font-semibold text-[#6e563a]">menit (1–180)</span>
             </div>
           )}
+        </div>
+
+        {/* Auto-Roll Turn Timer */}
+        <div className="mb-4">
+          <label className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-[#5c4835]">
+            <Timer className="h-3.5 w-3.5 text-[#8c6d32]" aria-hidden="true" />
+            Timer Auto-Roll Giliran Pemain
+          </label>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {AUTO_ROLL_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setAutoRollSeconds(opt.value)}
+                className={`rounded-lg px-2.5 py-2 text-xs font-extrabold tabular-nums ${
+                  autoRollSeconds === opt.value
+                    ? 'btn-bevel-emerald'
+                    : 'btn-bevel-parchment'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1 text-[11px] text-[#6e563a]">
+            Otomatis melempar dadu jika pemain tidak menekan tombol sebelum waktu habis.
+          </p>
         </div>
 
         {/* Optional Custom Win Targets */}

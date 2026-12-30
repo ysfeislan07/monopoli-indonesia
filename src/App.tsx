@@ -7,6 +7,7 @@ import {
   EmergencyBankruptcyModal,
   EndGameVoteModal,
   GameOverModal,
+  IncomingTradeModal,
   OwnPropertyActionModal,
   PauseMenuModal,
   PlayerAssetModal,
@@ -50,6 +51,13 @@ import type {
   GameSettings,
   GlobalNewsEvent,
   HallOfFameData,
+  OnlineAction,
+  OnlineFxEvent,
+  OnlineLobbyMember,
+  OnlineRole,
+  OnlineSfxType,
+  OnlineSyncPayload,
+  PawnShape,
   PendingRent,
   Player,
   PlayerSetupConfig,
@@ -78,6 +86,14 @@ import {
   loadSavedMatch,
   saveMatchSnapshot,
 } from './utils/gamePersistence';
+import {
+  generateRoomCode,
+  getInitialRoomCodeFromUrl,
+  normalizeRoomCode,
+  OnlineGuestSession,
+  OnlineHostSession,
+  type HostWireMessage,
+} from './utils/onlineMultiplayer';
 import {
   buildMatchRecord,
   clearHallOfFame,
@@ -176,6 +192,24 @@ export default function App() {
   const [showHallOfFame, setShowHallOfFame] = useState(false);
   const [isNewWealthRecord, setIsNewWealthRecord] = useState(false);
   const recordedGameOverRef = useRef(false);
+
+  // Cross-device Online Multiplayer (PeerJS WebRTC)
+  const [onlineRole, setOnlineRole] = useState<OnlineRole>('none');
+  const [onlineRoomCode, setOnlineRoomCode] = useState('');
+  const [localPlayerId, setLocalPlayerId] = useState<number | null>(null);
+  const [onlineLobbyMembers, setOnlineLobbyMembers] = useState<OnlineLobbyMember[]>([]);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const [onlineStatusText, setOnlineStatusText] = useState<string | null>(null);
+  const [pendingOnlineTrade, setPendingOnlineTrade] = useState<TradeOffer | null>(null);
+  const [initialRoomCode] = useState(() => getInitialRoomCodeFromUrl());
+  const hostSessionRef = useRef<OnlineHostSession | null>(null);
+  const guestSessionRef = useRef<OnlineGuestSession | null>(null);
+  const onlineMembersRef = useRef<OnlineLobbyMember[]>([]);
+  const onlineRulesRef = useRef<GameRulesConfig>(DEFAULT_GAME_RULES);
+  const onlineStartingMoneyRef = useRef<number>(STARTING_MONEY);
+  const guestActionHandlerRef = useRef<(peerId: string, action: OnlineAction) => void>(
+    () => {}
+  );
 
   const [phase, setPhase] = useState<GamePhase>('setup');
   const [hasAcceptedRules, setHasAcceptedRules] = useState(false);
@@ -298,6 +332,46 @@ export default function App() {
     []
   );
 
+  const emitOnlineFx = useCallback((fx: OnlineFxEvent) => {
+    hostSessionRef.current?.broadcast({ type: 'fx_event', fx });
+  }, []);
+
+  const playAndSyncSfx = useCallback(
+    (sfx: OnlineSfxType) => {
+      switch (sfx) {
+        case 'dice_roll':
+          playDiceRoll();
+          break;
+        case 'pawn_step':
+          playPawnStep();
+          break;
+        case 'cash_in':
+          playCashIn();
+          break;
+        case 'cash_out':
+          playCashOut();
+          break;
+        case 'card_flip':
+          playCardFlip();
+          break;
+        case 'jail':
+          playJail();
+          break;
+        case 'build':
+          playBuild();
+          break;
+        case 'tick':
+          playTick();
+          break;
+        case 'win':
+          playWin();
+          break;
+      }
+      emitOnlineFx({ sfx });
+    },
+    [emitOnlineFx]
+  );
+
   const triggerFloatingEffect = useCallback(
     (tilePosition: number, text: string, color: string) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -306,8 +380,9 @@ export default function App() {
         setFloatingEffects((prev) => prev.filter((item) => item.id !== id));
       }, 1450);
       timersRef.current.push(timerId);
+      emitOnlineFx({ floatingEffect: { tilePosition, text, color } });
     },
-    []
+    [emitOnlineFx]
   );
 
   const triggerSpecialEffect = useCallback(
@@ -318,13 +393,16 @@ export default function App() {
         setSpecialEffect((prev) => (prev?.id === id ? null : prev));
       }, 2300);
       timersRef.current.push(timerId);
+      emitOnlineFx({ specialEffect: { type, tileId } });
     },
-    []
+    [emitOnlineFx]
   );
 
   const triggerCashTransfer = useCallback(
     (from: 'bank' | number, to: 'bank' | number, amount: number) => {
-      if (amount <= 0 || !settings.showTableCash) return;
+      if (amount <= 0) return;
+      emitOnlineFx({ cashTransfer: { from, to, amount } });
+      if (!settings.showTableCash) return;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       setCashTransfers((prev) => [...prev, { id, from, to, amount }]);
       const timerId = bgSetTimeout(() => {
@@ -332,7 +410,7 @@ export default function App() {
       }, Math.round(950 / settings.animationSpeed));
       timersRef.current.push(timerId);
     },
-    [settings.animationSpeed, settings.showTableCash]
+    [emitOnlineFx, settings.animationSpeed, settings.showTableCash]
   );
 
   const addFinancialLog = useCallback(
@@ -368,8 +446,12 @@ export default function App() {
   const handleStartGame = (
     configs: PlayerSetupConfig[],
     rules: GameRulesConfig,
-    autoRollSeconds: AutoRollOption
+    autoRollSeconds: AutoRollOption,
+    preserveOnlineRoom = false
   ) => {
+    if (!preserveOnlineRoom && onlineRole !== 'none') {
+      handleLeaveOnlineRoom();
+    }
     clearTimers();
     const initial = createInitialPlayers(configs);
     setPlayers(initial);
@@ -397,6 +479,7 @@ export default function App() {
     setFloatingEffects([]);
     setSpecialEffect(null);
     setPendingInsolvency(null);
+    setPendingOnlineTrade(null);
     setActiveGlobalEvent(null);
     setNewsFlashEvent(null);
     setCompletedRounds(0);
@@ -431,8 +514,382 @@ export default function App() {
     addLog(`Permainan dimulai! Giliran pertama: ${initial[0].name}.`, initial[0].color);
   };
 
+  const handleLeaveOnlineRoom = useCallback(() => {
+    hostSessionRef.current?.destroy();
+    hostSessionRef.current = null;
+    guestSessionRef.current?.destroy();
+    guestSessionRef.current = null;
+    onlineMembersRef.current = [];
+    setOnlineLobbyMembers([]);
+    setOnlineRole('none');
+    setOnlineRoomCode('');
+    setLocalPlayerId(null);
+    setOnlineError(null);
+    setOnlineStatusText(null);
+    setPendingOnlineTrade(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      hostSessionRef.current?.destroy();
+      guestSessionRef.current?.destroy();
+    };
+  }, []);
+
+  const broadcastLobbyToGuests = useCallback((members: OnlineLobbyMember[], code: string) => {
+    const session = hostSessionRef.current;
+    if (!session) return;
+    for (const m of members) {
+      if (m.peerId) {
+        session.sendTo(m.peerId, {
+          type: 'lobby_state',
+          roomCode: code,
+          assignedPlayerId: m.slotIndex,
+          members,
+          rules: onlineRulesRef.current,
+        });
+      }
+    }
+  }, []);
+
+  const prevGuestPhaseRef = useRef<GamePhase>('setup');
+  const prevGuestActivePosRef = useRef<number>(-1);
+
+  const applySyncPayload = useCallback(
+    (s: OnlineSyncPayload) => {
+      if (s.phase === 'rolling' && prevGuestPhaseRef.current !== 'rolling') {
+        playDiceRoll();
+      }
+      if (s.phase === 'game_over' && prevGuestPhaseRef.current !== 'game_over') {
+        playWin();
+      }
+      const nextActivePos = s.players[s.activePlayerIndex]?.position ?? -1;
+      if (
+        s.phase === 'moving' &&
+        prevGuestActivePosRef.current !== -1 &&
+        nextActivePos !== prevGuestActivePosRef.current
+      ) {
+        playPawnStep();
+      }
+      prevGuestPhaseRef.current = s.phase;
+      prevGuestActivePosRef.current = nextActivePos;
+
+      setPlayers(s.players);
+      setActivePlayerIndex(s.activePlayerIndex);
+      setProperties(s.properties);
+      setDice(s.dice);
+      setPhase(s.phase);
+      setDoublesCount(s.doublesCount);
+      setExtraTurn(s.extraTurn);
+      setPendingBuyTile(s.pendingBuyTile);
+      setPendingOwnTile(s.pendingOwnTile);
+      setPendingRent(s.pendingRent);
+      setPendingInsolvency(s.pendingInsolvency);
+      setPendingOnlineTrade(s.pendingOnlineTrade);
+      setActiveAuction(s.activeAuction);
+      setActiveCard(s.activeCard);
+      setCardAnim(s.cardAnim);
+      setDebts(s.debts);
+      setFinancialLogs(s.financialLogs);
+      setChatMessages(s.chatMessages);
+      setPlayerStats(s.playerStats);
+      setGameRules(s.gameRules);
+      setGameTimeLeft(s.gameTimeLeft);
+      setAutoRollTimeLeft(s.autoRollTimeLeft);
+      updateSettings({ autoRollSeconds: s.autoRollMaxSeconds as AutoRollOption });
+      setActiveGlobalEvent(s.activeGlobalEvent);
+      setNewsFlashEvent(s.newsFlashEvent);
+      setEndGameVote(s.endGameVote);
+      setIsPaused(s.isPaused);
+      setPauseTimeLeft(s.pauseTimeLeft);
+      setEndReason(s.endReason);
+      setTargetWinnerId(s.targetWinnerId);
+    },
+    [updateSettings]
+  );
+
+  const applyRemoteFx = useCallback(
+    (fx: OnlineFxEvent) => {
+      if (fx.sfx) {
+        playAndSyncSfx(fx.sfx);
+      }
+      if (fx.floatingEffect) {
+        const { tilePosition, text, color } = fx.floatingEffect;
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        setFloatingEffects((prev) => [
+          ...prev.slice(-8),
+          { id, tilePosition, text, color },
+        ]);
+        const tId = bgSetTimeout(() => {
+          setFloatingEffects((prev) => prev.filter((item) => item.id !== id));
+        }, 1450);
+        timersRef.current.push(tId);
+      }
+      if (fx.specialEffect) {
+        const { type, tileId } = fx.specialEffect;
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        setSpecialEffect({ id, type, tileId });
+        const tId = bgSetTimeout(() => {
+          setSpecialEffect((prev) => (prev?.id === id ? null : prev));
+        }, 2300);
+        timersRef.current.push(tId);
+      }
+      if (fx.cashTransfer && settings.showTableCash) {
+        const { from, to, amount } = fx.cashTransfer;
+        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        setCashTransfers((prev) => [...prev, { id, from, to, amount }]);
+        const tId = bgSetTimeout(() => {
+          setCashTransfers((prev) => prev.filter((item) => item.id !== id));
+        }, Math.round(950 / settings.animationSpeed));
+        timersRef.current.push(tId);
+      }
+    },
+    [playAndSyncSfx, settings.animationSpeed, settings.showTableCash]
+  );
+
+  const handleCreateOnlineRoom = useCallback(
+    (
+      hostProfile: PlayerSetupConfig,
+      startingMoney: number,
+      rules: GameRulesConfig,
+      autoRollSeconds: AutoRollOption
+    ) => {
+      handleLeaveOnlineRoom();
+      const code = generateRoomCode();
+      onlineRulesRef.current = rules;
+      onlineStartingMoneyRef.current = startingMoney;
+      updateSettings({ autoRollSeconds });
+      setOnlineError(null);
+      setOnlineStatusText(`Membuka room ${code}...`);
+
+      const initialHost: OnlineLobbyMember = {
+        slotIndex: 0,
+        peerId: null,
+        isHost: true,
+        isBot: false,
+        name: hostProfile.name,
+        color: hostProfile.color,
+        colorName: hostProfile.colorName,
+        shape: hostProfile.shape,
+      };
+      const session = new OnlineHostSession(code);
+      hostSessionRef.current = session;
+
+      session.start({
+        onOpen: (openedCode) => {
+          onlineMembersRef.current = [initialHost];
+          setOnlineLobbyMembers([initialHost]);
+          setOnlineRole('host');
+          setOnlineRoomCode(openedCode);
+          setLocalPlayerId(0);
+          setOnlineStatusText(null);
+        },
+        onGuestJoin: (peerId, profile) => {
+          const cur = onlineMembersRef.current;
+          const existing = cur.find((m) => m.peerId === peerId);
+          if (existing) {
+            broadcastLobbyToGuests(cur, code);
+            return;
+          }
+          const usedSlots = new Set(cur.map((m) => m.slotIndex));
+          let freeSlot = [1, 2, 3].find((s) => !usedSlots.has(s));
+          if (freeSlot === undefined) {
+            const botSlot = cur.find((m) => m.isBot);
+            if (!botSlot) {
+              session.kickPeer(peerId, 'Room sudah penuh (maksimal 4 pemain).');
+              return;
+            }
+            freeSlot = botSlot.slotIndex;
+          }
+
+          const newMember: OnlineLobbyMember = {
+            slotIndex: freeSlot,
+            peerId,
+            isHost: false,
+            isBot: false,
+            name: profile.name.trim() || `Pemain ${freeSlot + 1}`,
+            color: profile.color,
+            colorName: profile.colorName,
+            shape: profile.shape,
+          };
+          const next = [
+            ...cur.filter((m) => m.slotIndex !== freeSlot),
+            newMember,
+          ].sort((a, b) => a.slotIndex - b.slotIndex);
+          onlineMembersRef.current = next;
+          setOnlineLobbyMembers(next);
+          broadcastLobbyToGuests(next, code);
+        },
+        onGuestLeave: (peerId) => {
+          const cur = onlineMembersRef.current;
+          const leaving = cur.find((m) => m.peerId === peerId);
+          if (!leaving) return;
+          const next = cur.filter((m) => m.peerId !== peerId);
+          onlineMembersRef.current = next;
+          setOnlineLobbyMembers(next);
+          broadcastLobbyToGuests(next, code);
+
+          // If match already running, mark disconnected guest as AI Bot so game continues smoothly
+          setPlayers((prev) =>
+            prev.map((p) =>
+              p.id === leaving.slotIndex
+                ? { ...p, isBot: true, name: `${p.name} (Bot)` }
+                : p
+            )
+          );
+        },
+        onGuestAction: (peerId, action) => {
+          guestActionHandlerRef.current(peerId, action);
+        },
+        onError: (msg) => {
+          setOnlineError(msg);
+          setOnlineStatusText(null);
+        },
+      });
+    },
+    [broadcastLobbyToGuests, handleLeaveOnlineRoom, updateSettings]
+  );
+
+  const handleJoinOnlineRoom = useCallback(
+    (
+      rawCode: string,
+      guestProfile: {
+        name: string;
+        color: string;
+        colorName: string;
+        shape: PawnShape;
+      }
+    ) => {
+      handleLeaveOnlineRoom();
+      const code = normalizeRoomCode(rawCode);
+      setOnlineError(null);
+      setOnlineStatusText(`Menghubungkan ke room ${code}...`);
+
+      const session = new OnlineGuestSession();
+      guestSessionRef.current = session;
+
+      session.connect(code, guestProfile, {
+        onConnected: () => {
+          setOnlineStatusText('Menunggu konfirmasi Host...');
+        },
+        onMessage: (msg: HostWireMessage) => {
+          if (msg.type === 'lobby_state') {
+            setOnlineRole('guest');
+            setOnlineRoomCode(msg.roomCode);
+            setLocalPlayerId(msg.assignedPlayerId);
+            setOnlineLobbyMembers(msg.members);
+            setGameRules(msg.rules);
+            setOnlineStatusText(null);
+            setOnlineError(null);
+          } else if (msg.type === 'game_started') {
+            setOnlineRole('guest');
+            setLocalPlayerId(msg.assignedPlayerId);
+            setOnlineStatusText(null);
+            setOnlineError(null);
+            applySyncPayload(msg.state);
+          } else if (msg.type === 'state_sync') {
+            applySyncPayload(msg.state);
+          } else if (msg.type === 'fx_event') {
+            applyRemoteFx(msg.fx);
+          } else if (msg.type === 'room_closed') {
+            handleLeaveOnlineRoom();
+            setPhase('setup');
+            setOnlineError(msg.reason);
+          }
+        },
+        onDisconnect: (reason) => {
+          handleLeaveOnlineRoom();
+          setPhase('setup');
+          setOnlineError(reason);
+        },
+        onError: (msg) => {
+          setOnlineError(msg);
+          setOnlineStatusText(null);
+        },
+      });
+    },
+    [applyRemoteFx, applySyncPayload, handleLeaveOnlineRoom]
+  );
+
+  const handleToggleRoomBotSlot = useCallback(
+    (slotIndex: number) => {
+      if (onlineRole !== 'host' || slotIndex === 0) return;
+      const cur = onlineMembersRef.current;
+      const existing = cur.find((m) => m.slotIndex === slotIndex);
+      if (existing && !existing.isBot) return;
+
+      let next: OnlineLobbyMember[];
+      if (existing?.isBot) {
+        next = cur.filter((m) => m.slotIndex !== slotIndex);
+      } else {
+        const preset = PLAYER_PRESETS[slotIndex] ?? PLAYER_PRESETS[1];
+        next = [
+          ...cur,
+          {
+            slotIndex,
+            peerId: null,
+            isHost: false,
+            isBot: true,
+            name: `Bot ${slotIndex}`,
+            color: preset.color,
+            colorName: preset.colorName,
+            shape: preset.shape,
+          },
+        ].sort((a, b) => a.slotIndex - b.slotIndex);
+      }
+      onlineMembersRef.current = next;
+      setOnlineLobbyMembers(next);
+      broadcastLobbyToGuests(next, onlineRoomCode);
+    },
+    [broadcastLobbyToGuests, onlineRole, onlineRoomCode]
+  );
+
+  const handleKickRoomGuest = useCallback(
+    (peerId: string) => {
+      if (onlineRole !== 'host') return;
+      hostSessionRef.current?.kickPeer(peerId);
+      const next = onlineMembersRef.current.filter((m) => m.peerId !== peerId);
+      onlineMembersRef.current = next;
+      setOnlineLobbyMembers(next);
+      broadcastLobbyToGuests(next, onlineRoomCode);
+    },
+    [broadcastLobbyToGuests, onlineRole, onlineRoomCode]
+  );
+
+  const handleStartOnlineGame = useCallback(
+    (
+      startingMoney: number,
+      rules: GameRulesConfig,
+      autoRollSeconds: AutoRollOption
+    ) => {
+      if (onlineRole !== 'host') return;
+      const members = [...onlineMembersRef.current].sort(
+        (a, b) => a.slotIndex - b.slotIndex
+      );
+      if (members.length < 2) return;
+
+      const configs: PlayerSetupConfig[] = members.map((m) => ({
+        name: m.name,
+        color: m.color,
+        colorName: m.colorName,
+        shape: m.shape,
+        isBot: m.isBot,
+        startingMoney,
+      }));
+      const normalized = members.map((m, idx) => ({ ...m, slotIndex: idx }));
+      onlineMembersRef.current = normalized;
+      setOnlineLobbyMembers(normalized);
+      onlineRulesRef.current = rules;
+      onlineStartingMoneyRef.current = startingMoney;
+
+      handleStartGame(configs, rules, autoRollSeconds, true);
+    },
+    [onlineRole]
+  );
+
   const handleResetGame = () => {
     clearTimers();
+    handleLeaveOnlineRoom();
     setPhase('setup');
     setPendingBuyTile(null);
     setPendingOwnTile(null);
@@ -452,6 +909,7 @@ export default function App() {
     setFloatingEffects([]);
     setSpecialEffect(null);
     setPendingInsolvency(null);
+    setPendingOnlineTrade(null);
     setActiveGlobalEvent(null);
     setNewsFlashEvent(null);
     setCompletedRounds(0);
@@ -2276,6 +2734,7 @@ export default function App() {
     setFloatingEffects([]);
     setSpecialEffect(null);
     setPendingInsolvency(null);
+    setPendingOnlineTrade(null);
     setActiveGlobalEvent(null);
     setNewsFlashEvent(null);
     recordedGameOverRef.current = false;
@@ -2305,7 +2764,7 @@ export default function App() {
 
   // 30-second Pause Menu countdown
   useEffect(() => {
-    if (!isPaused || !isGameActive) return;
+    if (onlineRole === 'guest' || !isPaused || !isGameActive) return;
 
     if (pauseEndRef.current === null) {
       pauseEndRef.current = Date.now() + PAUSE_MAX_SECONDS * 1000;
@@ -2339,7 +2798,7 @@ export default function App() {
 
   // Match countdown timer (runs continuously regardless of turn phase or tab focus, paused during Pause Menu)
   useEffect(() => {
-    if (!isGameActive || isPaused || gameRules.durationMinutes === null) return;
+    if (onlineRole === 'guest' || !isGameActive || isPaused || gameRules.durationMinutes === null) return;
 
     if (gameEndTimeRef.current === null) {
       gameEndTimeRef.current =
@@ -2384,7 +2843,7 @@ export default function App() {
 
   // Custom win targets monitor (property count and/or money threshold)
   useEffect(() => {
-    if (!isGameActive) return;
+    if (onlineRole === 'guest' || !isGameActive) return;
     if (gameRules.targetProperties === null && gameRules.targetMoney === null) {
       return;
     }
@@ -2479,7 +2938,7 @@ export default function App() {
 
   // Auto-save match progress to localStorage
   useEffect(() => {
-    if (!isGameActive) return;
+    if (onlineRole !== 'none' || !isGameActive) return;
     saveMatchSnapshot({
       players,
       activePlayerIndex,
@@ -2522,7 +2981,7 @@ export default function App() {
 
   // Bot AI auto-voting on End Game Consent proposal
   useEffect(() => {
-    if (!endGameVote || !isGameActive) return;
+    if (onlineRole === 'guest' || !endGameVote || !isGameActive) return;
     const alivePlayers = players.filter((p) => !p.bankrupt);
     const hasRejection = alivePlayers.some(
       (p) => endGameVote.votes[p.id] === 'rejected'
@@ -2574,10 +3033,11 @@ export default function App() {
     lastAutoRollTickRef.current = null;
   }, [rollPromptKey, activePlayerIndex, settings.autoRollSeconds]);
 
-  // Auto-Roll countdown for human players (continues even in background tabs or while Settings/Inspector modals are open)
+  // Auto-Roll countdown for human players (Host/local authoritative)
   useEffect(() => {
     const current = players[activePlayerIndex];
     const shouldTick =
+      onlineRole !== 'guest' &&
       settings.autoRollSeconds > 0 &&
       !isPaused &&
       !autoPilot &&
@@ -2630,6 +3090,7 @@ export default function App() {
   useEffect(() => {
     const current = players[activePlayerIndex];
     const isActiveHumanCountdown =
+      onlineRole !== 'guest' &&
       settings.autoRollSeconds > 0 &&
       !isPaused &&
       !autoPilot &&
@@ -2672,10 +3133,10 @@ export default function App() {
     settings.autoRollSeconds,
   ]);
 
-  // Human Auto Pilot: smart automated turn & financial decision engine (runs in background tabs too)
+  // Human Auto Pilot: smart automated turn & financial decision engine (Host/local only)
   useEffect(() => {
     const current = players[activePlayerIndex];
-    if (isPaused || !autoPilot || !current || current.isBot || current.bankrupt) {
+    if (onlineRole !== 'none' || isPaused || !autoPilot || !current || current.isBot || current.bankrupt) {
       return;
     }
 
@@ -2833,11 +3294,13 @@ export default function App() {
   // Auto-advance turn after ~800ms once landing & all action modals are complete
   useEffect(() => {
     if (
+      onlineRole === 'guest' ||
       isPaused ||
       phase !== 'turn_end' ||
       pendingBuyTile ||
       pendingOwnTile ||
       pendingInsolvency ||
+      pendingOnlineTrade ||
       activeAuction ||
       pendingRent ||
       activeCard
@@ -2854,7 +3317,7 @@ export default function App() {
 
   // AI Bot & Auto Pilot participation in Quick Auction
   useEffect(() => {
-    if (!activeAuction || !isGameActive || isPaused) return;
+    if (onlineRole === 'guest' || !activeAuction || !isGameActive || isPaused) return;
 
     const nextMinBid =
       activeAuction.highestBidderId === null
@@ -2901,7 +3364,7 @@ export default function App() {
   // AI Bot automation
   useEffect(() => {
     const activePlayer = players[activePlayerIndex];
-    if (isPaused || !activePlayer || !activePlayer.isBot || activePlayer.bankrupt) return;
+    if (onlineRole === 'guest' || isPaused || !activePlayer || !activePlayer.isBot || activePlayer.bankrupt) return;
     if (
       phase === 'setup' ||
       phase === 'game_over' ||
@@ -2997,10 +3460,14 @@ export default function App() {
   ]);
 
   const activePlayer = players[activePlayerIndex];
+  const isOnline = onlineRole !== 'none';
+  const isLocalTurn = !isOnline || activePlayer?.id === localPlayerId;
   const trackedPlayer =
-    activePlayer && !activePlayer.isBot
-      ? activePlayer
-      : players.find((p) => !p.isBot && !p.bankrupt) ?? activePlayer;
+    isOnline && localPlayerId !== null
+      ? players.find((p) => p.id === localPlayerId) ?? activePlayer
+      : activePlayer && !activePlayer.isBot
+        ? activePlayer
+        : players.find((p) => !p.isBot && !p.bankrupt) ?? activePlayer;
 
   const inspectedOwner = inspectedTile
     ? players.find((p) => p.id === properties[inspectedTile.id]?.ownerId)
@@ -3024,9 +3491,219 @@ export default function App() {
     activePlayer &&
       !activePlayer.isBot &&
       !activePlayer.bankrupt &&
+      isLocalTurn &&
       !pendingInsolvency &&
+      !pendingOnlineTrade &&
       phase === 'ready_to_roll' &&
       players.filter((p) => !p.bankrupt && p.id !== activePlayer.id).length > 0
+  );
+
+  // Host: broadcast authoritative state_sync to all connected Guests
+  useEffect(() => {
+    if (onlineRole !== 'host' || phase === 'setup') return;
+    const session = hostSessionRef.current;
+    if (!session) return;
+
+    const payload: OnlineSyncPayload = {
+      players,
+      activePlayerIndex,
+      properties,
+      dice,
+      phase,
+      doublesCount,
+      extraTurn,
+      pendingBuyTile,
+      pendingOwnTile,
+      pendingRent,
+      pendingInsolvency,
+      pendingOnlineTrade,
+      activeAuction,
+      activeCard,
+      cardAnim,
+      debts,
+      financialLogs,
+      chatMessages,
+      playerStats,
+      gameRules,
+      gameTimeLeft,
+      autoRollTimeLeft,
+      autoRollMaxSeconds: settings.autoRollSeconds || AUTO_ROLL_SECONDS,
+      activeGlobalEvent,
+      newsFlashEvent,
+      endGameVote,
+      isPaused,
+      pauseTimeLeft,
+      endReason,
+      targetWinnerId,
+    };
+
+    session.broadcast({ type: 'state_sync', state: payload });
+  }, [
+    activeAuction,
+    activeCard,
+    activeGlobalEvent,
+    activePlayerIndex,
+    autoRollTimeLeft,
+    cardAnim,
+    chatMessages,
+    debts,
+    dice,
+    doublesCount,
+    endGameVote,
+    endReason,
+    extraTurn,
+    financialLogs,
+    gameRules,
+    gameTimeLeft,
+    isPaused,
+    newsFlashEvent,
+    onlineRole,
+    pauseTimeLeft,
+    pendingBuyTile,
+    pendingInsolvency,
+    pendingOnlineTrade,
+    pendingOwnTile,
+    pendingRent,
+    phase,
+    playerStats,
+    players,
+    properties,
+    settings.autoRollSeconds,
+    targetWinnerId,
+  ]);
+
+  // Host: handle incoming player_action from a connected Guest
+  useEffect(() => {
+    guestActionHandlerRef.current = (peerId: string, action: OnlineAction) => {
+      if (onlineRole !== 'host') return;
+      const member = onlineMembersRef.current.find((m) => m.peerId === peerId);
+      if (!member) return;
+      const senderId = member.slotIndex;
+      const currentTurnId = players[activePlayerIndex]?.id;
+
+      switch (action.type) {
+        case 'roll_dice':
+          if (currentTurnId === senderId) handleRollDice(false);
+          break;
+        case 'pay_bail':
+          if (currentTurnId === senderId) handlePayBail();
+          break;
+        case 'use_jail_free':
+          if (currentTurnId === senderId) handleUseJailFreeCard();
+          break;
+        case 'buy_property':
+          if (currentTurnId === senderId) handleBuyProperty();
+          break;
+        case 'skip_buy':
+          if (currentTurnId === senderId) handleSkipBuy();
+          break;
+        case 'place_auction_bid':
+          handlePlaceAuctionBid(senderId, action.amount);
+          break;
+        case 'pay_rent_now':
+          if (pendingRent?.debtorId === senderId) handlePayRentNow();
+          break;
+        case 'pay_rent_later':
+          if (pendingRent?.debtorId === senderId) handlePayRentLater();
+          break;
+        case 'confirm_card':
+          if (currentTurnId === senderId) handleConfirmCard();
+          break;
+        case 'build_house':
+          if (currentTurnId === senderId) handleBuildHouse(action.tileId);
+          break;
+        case 'sell_house':
+          if (currentTurnId === senderId) handleSellHouse(action.tileId);
+          break;
+        case 'mortgage_property':
+          if (currentTurnId === senderId) handleMortgageProperty(action.tileId);
+          break;
+        case 'unmortgage_property':
+          if (currentTurnId === senderId) handleUnmortgageProperty(action.tileId);
+          break;
+        case 'finish_own_tile':
+          if (currentTurnId === senderId) handleFinishOwnTile();
+          break;
+        case 'settle_debt': {
+          const d = debts.find((item) => item.id === action.debtId);
+          if (d && d.debtorId === senderId) handleSettleDebt(action.debtId);
+          break;
+        }
+        case 'emergency_sell_house':
+          if (pendingInsolvency?.playerId === senderId) {
+            handleEmergencySellHouse(action.tileId);
+          }
+          break;
+        case 'emergency_mortgage':
+          if (pendingInsolvency?.playerId === senderId) {
+            handleEmergencyMortgage(action.tileId);
+          }
+          break;
+        case 'emergency_pay_now':
+          if (pendingInsolvency?.playerId === senderId) handleEmergencyPayNow();
+          break;
+        case 'emergency_convert_bank_debt':
+          if (pendingInsolvency?.playerId === senderId) {
+            handleEmergencyConvertToBankDebt();
+          }
+          break;
+        case 'emergency_declare_bankrupt':
+          if (pendingInsolvency?.playerId === senderId) {
+            handleEmergencyDeclareBankrupt();
+          }
+          break;
+        case 'propose_trade':
+          if (
+            currentTurnId === senderId &&
+            action.offer.proposerId === senderId
+          ) {
+            const partner = players.find((p) => p.id === action.offer.partnerId);
+            if (partner && !partner.isBot) {
+              setPendingOnlineTrade(action.offer);
+            } else {
+              handleExecuteTrade(action.offer);
+            }
+          }
+          break;
+        case 'respond_trade':
+          if (pendingOnlineTrade && pendingOnlineTrade.partnerId === senderId) {
+            const offer = pendingOnlineTrade;
+            setPendingOnlineTrade(null);
+            if (action.accepted) {
+              handleExecuteTrade(offer);
+            } else {
+              const partner = players.find((p) => p.id === senderId);
+              if (partner) {
+                handleSendChatMessage(
+                  partner.id,
+                  'Penawaran tukar properti ditolak.'
+                );
+              }
+            }
+          }
+          break;
+        case 'send_chat':
+          handleSendChatMessage(senderId, action.text);
+          break;
+        case 'request_end_game':
+          handleEndGameNow();
+          break;
+        case 'cast_end_vote':
+          handleCastEndGameVote(senderId, action.decision);
+          break;
+      }
+    };
+  });
+
+  const dispatchAction = useCallback(
+    (action: OnlineAction, localFn: () => void) => {
+      if (onlineRole === 'guest') {
+        guestSessionRef.current?.sendAction(action);
+      } else {
+        localFn();
+      }
+    },
+    [onlineRole]
   );
 
   // Record finished match into Hall of Fame (localStorage) once per game_over
@@ -3079,10 +3756,12 @@ export default function App() {
           !pendingBuyTile &&
           !pendingOwnTile &&
           !pendingInsolvency &&
+          !pendingOnlineTrade &&
           !activeAuction &&
           !pendingRent &&
           !activeCard &&
           !autoPilot &&
+          isLocalTurn &&
           phase === 'ready_to_roll' &&
           Boolean(activePlayer) &&
           !activePlayer.isBot &&
@@ -3090,7 +3769,7 @@ export default function App() {
 
         if (canRoll) {
           e.preventDefault();
-          handleRollDice(false);
+          dispatchAction({ type: 'roll_dice' }, () => handleRollDice(false));
         }
         return;
       }
@@ -3219,11 +3898,23 @@ export default function App() {
           savedMatch={savedMatch}
           hallOfFameCount={hallOfFame.totalMatches}
           initialAutoRollSeconds={settings.autoRollSeconds}
+          onlineRole={onlineRole}
+          onlineRoomCode={onlineRoomCode}
+          onlineLobbyMembers={onlineLobbyMembers}
+          onlineError={onlineError}
+          onlineStatusText={onlineStatusText}
+          initialRoomCode={initialRoomCode}
           onResumeMatch={handleResumeMatch}
           onDiscardSavedMatch={handleDiscardSavedMatch}
           onOpenRules={() => setHasAcceptedRules(false)}
           onOpenHallOfFame={() => setShowHallOfFame(true)}
           onStartGame={handleStartGame}
+          onCreateOnlineRoom={handleCreateOnlineRoom}
+          onJoinOnlineRoom={handleJoinOnlineRoom}
+          onToggleRoomBotSlot={handleToggleRoomBotSlot}
+          onKickRoomGuest={handleKickRoomGuest}
+          onLeaveOnlineRoom={handleLeaveOnlineRoom}
+          onStartOnlineGame={handleStartOnlineGame}
         />
       )}
 
@@ -3261,6 +3952,9 @@ export default function App() {
           activeGlobalEvent={activeGlobalEvent}
           newsFlashEvent={newsFlashEvent}
           onDismissNewsFlash={() => setNewsFlashEvent(null)}
+          onlineRole={onlineRole}
+          onlineRoomCode={onlineRoomCode}
+          localPlayerId={localPlayerId}
           autoPilot={autoPilot}
           autoPilotNote={autoPilotNote}
           showAutoRollTimer={
@@ -3273,23 +3967,44 @@ export default function App() {
             !pendingBuyTile &&
             !pendingOwnTile &&
             !pendingInsolvency &&
+            !pendingOnlineTrade &&
             !activeAuction &&
             !pendingRent &&
             !activeCard
           }
-          onRollDice={() => handleRollDice(false)}
-          onPayBail={handlePayBail}
-          onUseJailFreeCard={handleUseJailFreeCard}
-          onSettleDebt={handleSettleDebt}
-          onEndGameNow={handleEndGameNow}
-          onSendChatMessage={handleSendChatMessage}
+          onRollDice={() =>
+            dispatchAction({ type: 'roll_dice' }, () => handleRollDice(false))
+          }
+          onPayBail={() => dispatchAction({ type: 'pay_bail' }, handlePayBail)}
+          onUseJailFreeCard={() =>
+            dispatchAction({ type: 'use_jail_free' }, handleUseJailFreeCard)
+          }
+          onSettleDebt={(debtId) =>
+            dispatchAction({ type: 'settle_debt', debtId }, () =>
+              handleSettleDebt(debtId)
+            )
+          }
+          onEndGameNow={() =>
+            dispatchAction({ type: 'request_end_game' }, handleEndGameNow)
+          }
+          onSendChatMessage={(senderId, text) =>
+            dispatchAction({ type: 'send_chat', text }, () =>
+              handleSendChatMessage(senderId, text)
+            )
+          }
           activeBottomPanel={activeBottomPanel}
           onChangeBottomPanel={setActiveBottomPanel}
           canOpenTrade={canOpenTrade}
           onOpenTrade={() => setShowTradeModal(true)}
           onInspectPlayer={(id) => setInspectedPlayerId(id)}
           isPaused={isPaused}
-          onOpenMenu={handleOpenPauseMenu}
+          onOpenMenu={() => {
+            if (onlineRole === 'guest') {
+              setShowSettings(true);
+            } else {
+              handleOpenPauseMenu();
+            }
+          }}
           onOpenSettings={() => setShowSettings(true)}
           onToggleAutoPilot={() => {
             setInspectedTile(null);
@@ -3308,17 +4023,17 @@ export default function App() {
         />
       )}
 
-      {pendingBuyTile && activePlayer && !activePlayer.isBot && (
+      {pendingBuyTile && activePlayer && !activePlayer.isBot && isLocalTurn && (
         <BuyPropertyModal
           tile={pendingBuyTile}
           player={activePlayer}
           paused={isPaused}
-          onBuy={handleBuyProperty}
-          onSkip={handleSkipBuy}
+          onBuy={() => dispatchAction({ type: 'buy_property' }, handleBuyProperty)}
+          onSkip={() => dispatchAction({ type: 'skip_buy' }, handleSkipBuy)}
         />
       )}
 
-      {pendingOwnTile && activePlayer && !activePlayer.isBot && (
+      {pendingOwnTile && activePlayer && !activePlayer.isBot && isLocalTurn && (
         <OwnPropertyActionModal
           tile={pendingOwnTile}
           propState={properties[pendingOwnTile.id]}
@@ -3329,15 +4044,34 @@ export default function App() {
             activeGlobalEvent
           )}
           paused={isPaused}
-          onBuild={handleBuildHouse}
-          onSellHouse={handleSellHouse}
-          onMortgage={handleMortgageProperty}
-          onUnmortgage={handleUnmortgageProperty}
-          onFinish={handleFinishOwnTile}
+          onBuild={(tileId) =>
+            dispatchAction({ type: 'build_house', tileId }, () =>
+              handleBuildHouse(tileId)
+            )
+          }
+          onSellHouse={(tileId) =>
+            dispatchAction({ type: 'sell_house', tileId }, () =>
+              handleSellHouse(tileId)
+            )
+          }
+          onMortgage={(tileId) =>
+            dispatchAction({ type: 'mortgage_property', tileId }, () =>
+              handleMortgageProperty(tileId)
+            )
+          }
+          onUnmortgage={(tileId) =>
+            dispatchAction({ type: 'unmortgage_property', tileId }, () =>
+              handleUnmortgageProperty(tileId)
+            )
+          }
+          onFinish={() =>
+            dispatchAction({ type: 'finish_own_tile' }, handleFinishOwnTile)
+          }
         />
       )}
 
-      {pendingInsolvency && (() => {
+      {pendingInsolvency &&
+        (!isOnline || pendingInsolvency.playerId === localPlayerId) && (() => {
         const target = players.find((p) => p.id === pendingInsolvency.playerId);
         if (!target) return null;
         return (
@@ -3346,11 +4080,34 @@ export default function App() {
             player={target}
             properties={properties}
             paused={isPaused}
-            onEmergencySellHouse={handleEmergencySellHouse}
-            onEmergencyMortgage={handleEmergencyMortgage}
-            onPayNow={handleEmergencyPayNow}
-            onConvertToBankDebt={handleEmergencyConvertToBankDebt}
-            onDeclareBankrupt={handleEmergencyDeclareBankrupt}
+            onEmergencySellHouse={(tileId) =>
+              dispatchAction({ type: 'emergency_sell_house', tileId }, () =>
+                handleEmergencySellHouse(tileId)
+              )
+            }
+            onEmergencyMortgage={(tileId) =>
+              dispatchAction({ type: 'emergency_mortgage', tileId }, () =>
+                handleEmergencyMortgage(tileId)
+              )
+            }
+            onPayNow={() =>
+              dispatchAction(
+                { type: 'emergency_pay_now' },
+                handleEmergencyPayNow
+              )
+            }
+            onConvertToBankDebt={() =>
+              dispatchAction(
+                { type: 'emergency_convert_bank_debt' },
+                handleEmergencyConvertToBankDebt
+              )
+            }
+            onDeclareBankrupt={() =>
+              dispatchAction(
+                { type: 'emergency_declare_bankrupt' },
+                handleEmergencyDeclareBankrupt
+              )
+            }
           />
         );
       })()}
@@ -3359,12 +4116,18 @@ export default function App() {
         <AuctionModal
           auction={activeAuction}
           players={players}
-          onPlaceBid={handlePlaceAuctionBid}
+          localPlayerId={isOnline ? localPlayerId : null}
+          onPlaceBid={(playerId, amount) =>
+            dispatchAction({ type: 'place_auction_bid', amount }, () =>
+              handlePlaceAuctionBid(playerId, amount)
+            )
+          }
           onFinishAuction={handleFinishAuction}
         />
       )}
 
-      {pendingRent && (() => {
+      {pendingRent &&
+        (!isOnline || pendingRent.debtorId === localPlayerId) && (() => {
         const debtor = players.find((p) => p.id === pendingRent.debtorId);
         const creditor = players.find((p) => p.id === pendingRent.creditorId);
         if (!debtor || !creditor) return null;
@@ -3374,19 +4137,62 @@ export default function App() {
             debtor={debtor}
             creditor={creditor}
             paused={isPaused}
-            onPayNow={handlePayRentNow}
-            onPayLater={handlePayRentLater}
+            onPayNow={() =>
+              dispatchAction({ type: 'pay_rent_now' }, handlePayRentNow)
+            }
+            onPayLater={() =>
+              dispatchAction({ type: 'pay_rent_later' }, handlePayRentLater)
+            }
           />
         );
       })()}
 
-      {activeCard && activePlayer && !activePlayer.isBot && (
+      {activeCard && activePlayer && !activePlayer.isBot && isLocalTurn && (
         <CardModal
           card={activeCard}
           paused={isPaused}
-          onConfirm={handleConfirmCard}
+          onConfirm={() =>
+            dispatchAction({ type: 'confirm_card' }, handleConfirmCard)
+          }
         />
       )}
+
+      {pendingOnlineTrade &&
+        (!isOnline || pendingOnlineTrade.partnerId === localPlayerId) && (() => {
+        const proposer = players.find(
+          (p) => p.id === pendingOnlineTrade.proposerId
+        );
+        const partner = players.find(
+          (p) => p.id === pendingOnlineTrade.partnerId
+        );
+        if (!proposer || !partner) return null;
+        return (
+          <IncomingTradeModal
+            offer={pendingOnlineTrade}
+            proposer={proposer}
+            partner={partner}
+            onRespond={(accepted) => {
+              if (onlineRole === 'guest') {
+                guestSessionRef.current?.sendAction({
+                  type: 'respond_trade',
+                  accepted,
+                });
+              } else {
+                const offer = pendingOnlineTrade;
+                setPendingOnlineTrade(null);
+                if (accepted) {
+                  handleExecuteTrade(offer);
+                } else {
+                  handleSendChatMessage(
+                    partner.id,
+                    'Penawaran tukar properti ditolak.'
+                  );
+                }
+              }
+            }}
+          />
+        );
+      })()}
 
       {inspectedTile &&
         !pendingBuyTile &&
@@ -3418,13 +4224,34 @@ export default function App() {
         );
       })()}
 
-      {showTradeModal && activePlayer && !activePlayer.isBot && isGameActive && (
+      {showTradeModal &&
+        activePlayer &&
+        !activePlayer.isBot &&
+        isLocalTurn &&
+        isGameActive && (
         <TradeModal
           proposer={activePlayer}
           players={players}
           properties={properties}
           botDifficulty={gameRules.botDifficulty}
-          onExecuteTrade={handleExecuteTrade}
+          isOnline={isOnline}
+          onExecuteTrade={(offer) => {
+            if (onlineRole === 'guest') {
+              guestSessionRef.current?.sendAction({
+                type: 'propose_trade',
+                offer,
+              });
+              setShowTradeModal(false);
+            } else {
+              const partner = players.find((p) => p.id === offer.partnerId);
+              if (isOnline && partner && !partner.isBot) {
+                setPendingOnlineTrade(offer);
+                setShowTradeModal(false);
+              } else {
+                handleExecuteTrade(offer);
+              }
+            }
+          }}
           onClose={() => setShowTradeModal(false)}
         />
       )}
@@ -3470,8 +4297,15 @@ export default function App() {
         <EndGameVoteModal
           voteState={endGameVote}
           players={players}
-          onVote={handleCastEndGameVote}
-          onCancel={() => setEndGameVote(null)}
+          localPlayerId={isOnline ? localPlayerId : null}
+          onVote={(playerId, decision) =>
+            dispatchAction({ type: 'cast_end_vote', decision }, () =>
+              handleCastEndGameVote(playerId, decision)
+            )
+          }
+          onCancel={() => {
+            if (onlineRole !== 'guest') setEndGameVote(null);
+          }}
         />
       )}
 

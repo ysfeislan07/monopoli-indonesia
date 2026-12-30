@@ -17,6 +17,7 @@ interface TradeModalProps {
   players: Player[];
   properties: Record<number, PropertyState>;
   botDifficulty?: BotDifficulty;
+  isOnline?: boolean;
   onExecuteTrade: (offer: TradeOffer) => void;
   onClose: () => void;
 }
@@ -28,6 +29,7 @@ export function TradeModal({
   players,
   properties,
   botDifficulty = 'normal',
+  isOnline = false,
   onExecuteTrade,
   onClose,
 }: TradeModalProps) {
@@ -520,6 +522,10 @@ export function TradeModal({
                 disabled={!canSubmit}
                 onClick={() => {
                   setRejectedMsg(null);
+                  if (isOnline && !partner.isBot) {
+                    onExecuteTrade(currentOffer);
+                    return;
+                  }
                   setStage('review');
                 }}
                 className="btn-bevel-emerald rounded-lg px-5 py-2 text-xs font-extrabold tracking-wide disabled:opacity-45"

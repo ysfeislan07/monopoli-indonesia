@@ -336,3 +336,94 @@ export interface HallOfFameData {
   badgeCounts: Record<string, number>;
   recentMatches: HallOfFameMatch[];
 }
+
+export type OnlineRole = 'none' | 'host' | 'guest';
+
+export interface OnlineLobbyMember {
+  slotIndex: number;
+  peerId: string | null; // null = Host or AI Bot
+  isHost: boolean;
+  isBot: boolean;
+  name: string;
+  color: string;
+  colorName: string;
+  shape: PawnShape;
+}
+
+export type OnlineSfxType =
+  | 'dice_roll'
+  | 'pawn_step'
+  | 'cash_in'
+  | 'cash_out'
+  | 'card_flip'
+  | 'jail'
+  | 'build'
+  | 'tick'
+  | 'win';
+
+export interface OnlineFxEvent {
+  sfx?: OnlineSfxType;
+  cashTransfer?: Omit<CashTransferEvent, 'id'>;
+  floatingEffect?: Omit<FloatingEffectEvent, 'id'>;
+  specialEffect?: Omit<BoardSpecialEffect, 'id'>;
+}
+
+export type OnlineAction =
+  | { type: 'roll_dice' }
+  | { type: 'pay_bail' }
+  | { type: 'use_jail_free' }
+  | { type: 'buy_property' }
+  | { type: 'skip_buy' }
+  | { type: 'place_auction_bid'; amount: number }
+  | { type: 'pay_rent_now' }
+  | { type: 'pay_rent_later' }
+  | { type: 'confirm_card' }
+  | { type: 'build_house'; tileId: number }
+  | { type: 'sell_house'; tileId: number }
+  | { type: 'mortgage_property'; tileId: number }
+  | { type: 'unmortgage_property'; tileId: number }
+  | { type: 'finish_own_tile' }
+  | { type: 'settle_debt'; debtId: string }
+  | { type: 'emergency_sell_house'; tileId: number }
+  | { type: 'emergency_mortgage'; tileId: number }
+  | { type: 'emergency_pay_now' }
+  | { type: 'emergency_convert_bank_debt' }
+  | { type: 'emergency_declare_bankrupt' }
+  | { type: 'propose_trade'; offer: TradeOffer }
+  | { type: 'respond_trade'; accepted: boolean }
+  | { type: 'send_chat'; text: string }
+  | { type: 'request_end_game' }
+  | { type: 'cast_end_vote'; decision: 'approved' | 'rejected' };
+
+export interface OnlineSyncPayload {
+  players: Player[];
+  activePlayerIndex: number;
+  properties: Record<number, PropertyState>;
+  dice: [number, number];
+  phase: GamePhase;
+  doublesCount: number;
+  extraTurn: boolean;
+  pendingBuyTile: TileData | null;
+  pendingOwnTile: TileData | null;
+  pendingRent: PendingRent | null;
+  pendingInsolvency: EmergencyInsolvency | null;
+  pendingOnlineTrade: TradeOffer | null;
+  activeAuction: AuctionState | null;
+  activeCard: GameCard | null;
+  cardAnim: CardAnimState | null;
+  debts: DebtItem[];
+  financialLogs: FinancialLog[];
+  chatMessages: ChatMessage[];
+  playerStats: Record<number, PlayerStats>;
+  gameRules: GameRulesConfig;
+  gameTimeLeft: number;
+  autoRollTimeLeft: number;
+  autoRollMaxSeconds: number;
+  activeGlobalEvent: GlobalNewsEvent | null;
+  newsFlashEvent: GlobalNewsEvent | null;
+  endGameVote: EndGameVoteState | null;
+  isPaused: boolean;
+  pauseTimeLeft: number;
+  endReason: GameEndReason;
+  targetWinnerId: number | null;
+}

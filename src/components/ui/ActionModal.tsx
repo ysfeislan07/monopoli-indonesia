@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Award,
   Building2,
   Check,
@@ -35,6 +36,7 @@ import type {
   PlayerStats,
   PropertyState,
   TileData,
+  TradeOffer,
 } from '../../types/game';
 import { bgClearInterval, bgSetInterval } from '../../utils/backgroundTimer';
 import { formatRupiah, formatShortRupiah } from '../../utils/format';
@@ -1617,6 +1619,7 @@ export function GameOverModal({
 interface AuctionModalProps {
   auction: AuctionState;
   players: Player[];
+  localPlayerId?: number | null;
   onPlaceBid: (playerId: number, amount: number) => void;
   onFinishAuction: () => void;
 }
@@ -1624,12 +1627,14 @@ interface AuctionModalProps {
 export function AuctionModal({
   auction,
   players,
+  localPlayerId = null,
   onPlaceBid,
   onFinishAuction,
 }: AuctionModalProps) {
+  const isOnline = localPlayerId !== null && localPlayerId !== undefined;
   const humanBidders = players.filter((p) => !p.isBot && !p.bankrupt);
   const [selectedBidderId, setSelectedBidderId] = useState<number>(
-    () => humanBidders[0]?.id ?? 0
+    () => (isOnline ? localPlayerId! : humanBidders[0]?.id ?? 0)
   );
   const [timeLeft, setTimeLeft] = useState<number>(auction.durationSec);
   const finishedRef = useRef(false);
@@ -1663,8 +1668,9 @@ export function AuctionModal({
     }
   }, [onFinishAuction, timeLeft]);
 
-  const activeBidder =
-    humanBidders.find((p) => p.id === selectedBidderId) ?? humanBidders[0];
+  const activeBidder = isOnline
+    ? players.find((p) => p.id === localPlayerId && !p.bankrupt) ?? null
+    : humanBidders.find((p) => p.id === selectedBidderId) ?? humanBidders[0];
   const highestBidder =
     auction.highestBidderId !== null
       ? players.find((p) => p.id === auction.highestBidderId)
@@ -1673,8 +1679,9 @@ export function AuctionModal({
   const isFirstBid = auction.highestBidderId === null;
   const bidPlus10k = isFirstBid ? 10_000 : auction.currentBid + 10_000;
   const bidPlus50k = isFirstBid ? 50_000 : auction.currentBid + 50_000;
-  const alreadyHighest =
-    Boolean(activeBidder) && auction.highestBidderId === activeBidder.id;
+  const alreadyHighest = Boolean(
+    activeBidder && auction.highestBidderId === activeBidder.id
+  );
 
   const secondsDisplay = Math.ceil(timeLeft);
   const progressPct = Math.max(
@@ -1731,8 +1738,8 @@ export function AuctionModal({
               </div>
             </div>
 
-            {/* Bidder selector when > 1 human player */}
-            {humanBidders.length > 1 && (
+            {/* Bidder selector when > 1 human player (local Pass & Play only) */}
+            {!isOnline && humanBidders.length > 1 && (
               <div>
                 <div className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#5c4835]">
                   Penawar Aktif
@@ -2047,6 +2054,7 @@ export function RentPaymentModal({
 interface EndGameVoteModalProps {
   voteState: EndGameVoteState;
   players: Player[];
+  localPlayerId?: number | null;
   onVote: (playerId: number, decision: 'approved' | 'rejected') => void;
   onCancel: () => void;
 }
@@ -2054,9 +2062,11 @@ interface EndGameVoteModalProps {
 export function EndGameVoteModal({
   voteState,
   players,
+  localPlayerId = null,
   onVote,
   onCancel,
 }: EndGameVoteModalProps) {
+  const isOnline = localPlayerId !== null && localPlayerId !== undefined;
   const alivePlayers = players.filter((p) => !p.bankrupt);
   const requester = players.find((p) => p.id === voteState.requesterId);
   const allApproved =
@@ -2211,6 +2221,10 @@ export function EndGameVoteModal({
                   ) : rejectedPlayer ? (
                     <span className="text-[11px] font-semibold text-[#8c7a62]">
                       Dibatalkan
+                    </span>
+                  ) : isOnline && p.id !== localPlayerId ? (
+                    <span className="rounded border border-[#c8b288] bg-[#efe5d1] px-2 py-1 text-[11px] font-bold italic text-[#6e563a]">
+                      Menunggu...
                     </span>
                   ) : (
                     <div className="flex items-center gap-1.5">
@@ -2661,6 +2675,135 @@ export function PauseMenuModal({
           >
             {secondsDisplay}s
           </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface IncomingTradeModalProps {
+  offer: TradeOffer;
+  proposer: Player;
+  partner: Player;
+  onRespond: (accepted: boolean) => void;
+}
+
+export function IncomingTradeModal({
+  offer,
+  proposer,
+  partner,
+  onRespond,
+}: IncomingTradeModalProps) {
+  const [timeLeft, setTimeLeft] = useState(15);
+  const respondedRef = useRef(false);
+
+  useEffect(() => {
+    setTimeLeft(15);
+    respondedRef.current = false;
+    const endAt = Date.now() + 15_000;
+    const intervalId = bgSetInterval(() => {
+      setTimeLeft(Math.max(0, Number(((endAt - Date.now()) / 1000).toFixed(1))));
+    }, 100);
+    return () => bgClearInterval(intervalId);
+  }, [offer]);
+
+  useEffect(() => {
+    if (timeLeft <= 0 && !respondedRef.current) {
+      respondedRef.current = true;
+      onRespond(false);
+    }
+  }, [onRespond, timeLeft]);
+
+  const reply = (accepted: boolean) => {
+    if (respondedRef.current) return;
+    respondedRef.current = true;
+    onRespond(accepted);
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#140e0a]/72 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="surface-parchment w-full max-w-md overflow-hidden rounded-xl"
+      >
+        <div className="flex items-center justify-between border-b-2 border-[#b89146] bg-[#153a2a] px-5 py-3.5 text-[#fffaf0]">
+          <div className="flex items-center gap-2.5">
+            <ArrowLeftRight className="h-5 w-5 text-[#f2d58a]" aria-hidden="true" />
+            <div>
+              <h3 className="font-display text-sm font-black tracking-wide">
+                TAWARAN TUKAR DARI {proposer.name.toUpperCase()}
+              </h3>
+              <p className="text-[11px] text-[#d8e6dc]">
+                Untuk {partner.name} · Jawab dalam {Math.ceil(timeLeft)}s
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-3 p-4 text-xs">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-lg border border-[#c8b288] bg-[#fbf7ef] p-3">
+              <div className="font-extrabold text-[#1b5e3f]">
+                Anda Menerima:
+              </div>
+              <ul className="mt-1.5 space-y-1 text-[#2c2219]">
+                {offer.offerTileIds.map((id) => (
+                  <li key={id}>• {BOARD_TILES[id]?.name}</li>
+                ))}
+                {offer.offerCash > 0 && (
+                  <li className="font-bold text-[#1b5e3f] tabular-nums">
+                    • Tunai {formatRupiah(offer.offerCash)}
+                  </li>
+                )}
+                {offer.offerJailFree && <li>• Kartu Bebas Penjara</li>}
+                {offer.offerTileIds.length === 0 &&
+                  offer.offerCash === 0 &&
+                  !offer.offerJailFree && (
+                    <li className="italic text-[#8c7a62]">Tidak ada</li>
+                  )}
+              </ul>
+            </div>
+
+            <div className="rounded-lg border border-[#c8b288] bg-[#fbf7ef] p-3">
+              <div className="font-extrabold text-[#9e1b22]">
+                Anda Memberikan:
+              </div>
+              <ul className="mt-1.5 space-y-1 text-[#2c2219]">
+                {offer.requestTileIds.map((id) => (
+                  <li key={id}>• {BOARD_TILES[id]?.name}</li>
+                ))}
+                {offer.requestCash > 0 && (
+                  <li className="font-bold text-[#9e1b22] tabular-nums">
+                    • Tunai {formatRupiah(offer.requestCash)}
+                  </li>
+                )}
+                {offer.requestJailFree && <li>• Kartu Bebas Penjara</li>}
+                {offer.requestTileIds.length === 0 &&
+                  offer.requestCash === 0 &&
+                  !offer.requestJailFree && (
+                    <li className="italic text-[#8c7a62]">Tidak ada</li>
+                  )}
+              </ul>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => reply(false)}
+              className="btn-bevel-crimson rounded-lg py-2.5 text-xs font-extrabold"
+            >
+              Tolak
+            </button>
+            <button
+              type="button"
+              onClick={() => reply(true)}
+              className="btn-bevel-emerald rounded-lg py-2.5 text-xs font-extrabold"
+            >
+              Terima
+            </button>
+          </div>
         </div>
       </div>
     </div>

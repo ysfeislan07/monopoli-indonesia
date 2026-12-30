@@ -22,6 +22,7 @@ import {
   Target,
   Timer,
   Unlock,
+  Wifi,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { BOARD_TILES, JAIL_BAIL } from '../../data/boardData';
@@ -34,6 +35,7 @@ import type {
   GamePhase,
   GameRulesConfig,
   GlobalNewsEvent,
+  OnlineRole,
   Player,
   PlayerPanelPosition,
   PropertyState,
@@ -66,6 +68,9 @@ interface GameHUDProps {
   activeGlobalEvent: GlobalNewsEvent | null;
   newsFlashEvent: GlobalNewsEvent | null;
   onDismissNewsFlash: () => void;
+  onlineRole?: OnlineRole;
+  onlineRoomCode?: string;
+  localPlayerId?: number | null;
   autoPilot: boolean;
   autoPilotNote: string | null;
   onRollDice: () => void;
@@ -111,6 +116,9 @@ export function GameHUD({
   activeGlobalEvent,
   newsFlashEvent,
   onDismissNewsFlash,
+  onlineRole = 'none',
+  onlineRoomCode = '',
+  localPlayerId = null,
   autoPilot,
   autoPilotNote,
   onRollDice,
@@ -132,7 +140,12 @@ export function GameHUD({
   onResetGame,
 }: GameHUDProps) {
   const activePlayer = players[activePlayerIndex];
-  const isHumanTurn = activePlayer && !activePlayer.isBot;
+  const isOnline = onlineRole !== 'none';
+  const isHumanTurn = Boolean(
+    activePlayer &&
+      !activePlayer.isBot &&
+      (!isOnline || activePlayer.id === localPlayerId)
+  );
   const currentTile = activePlayer ? BOARD_TILES[activePlayer.position] : null;
   const [logFilterPlayerId, setLogFilterPlayerId] = useState<number | 'all'>('all');
   const [chatInput, setChatInput] = useState('');
@@ -145,12 +158,16 @@ export function GameHUD({
   const humanPlayers = players.filter((p) => !p.isBot && !p.bankrupt);
 
   useEffect(() => {
+    if (isOnline && localPlayerId !== null) {
+      setChatSenderId(localPlayerId);
+      return;
+    }
     if (activePlayer && !activePlayer.isBot && !activePlayer.bankrupt) {
       setChatSenderId(activePlayer.id);
     } else if (humanPlayers.length > 0 && !humanPlayers.some((p) => p.id === chatSenderId)) {
       setChatSenderId(humanPlayers[0].id);
     }
-  }, [activePlayer, activePlayerIndex, chatSenderId, humanPlayers]);
+  }, [activePlayer, activePlayerIndex, chatSenderId, humanPlayers, isOnline, localPlayerId]);
 
   useEffect(() => {
     if (activeBottomPanel === 'chat') {
@@ -304,6 +321,11 @@ export function GameHUD({
                     <span className="font-display truncate text-xs font-black tracking-wide text-[#2c2219]">
                       {player.name}
                     </span>
+                    {isOnline && player.id === localPlayerId && (
+                      <span className="rounded bg-[#153a2a] px-1 py-0.2 text-[9px] font-extrabold text-[#f2d58a]">
+                        ANDA
+                      </span>
+                    )}
                     {player.isBot && (
                       <span className="rounded border border-[#b89146] bg-[#efe5d1] px-1 py-0.2 text-[9px] font-extrabold text-[#5c4835]">
                         AI ·{' '}
@@ -387,7 +409,9 @@ export function GameHUD({
               ? null
               : players.find((p) => p.id === debt.creditorId);
             if (!debtor || (!isBankDebt && !creditor)) return null;
-            const canPay = debtor.money >= debt.amount;
+            const canPay =
+              debtor.money >= debt.amount &&
+              (!isOnline || debtor.id === localPlayerId);
 
             return (
               <div
@@ -547,7 +571,11 @@ export function GameHUD({
               type="button"
               onClick={onOpenMenu}
               aria-expanded={isPaused}
-              title="Buka Menu & Jeda Permainan (maks. 30 detik)"
+              title={
+                onlineRole === 'guest'
+                  ? 'Keluar atau Pengaturan'
+                  : 'Buka Menu & Jeda Permainan (maks. 30 detik)'
+              }
               className={`surface-wood pointer-events-auto flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold tracking-wide transition-colors ${
                 isPaused
                   ? 'bg-[#b89146] text-[#1f1712] ring-2 ring-[#f2d58a]'
@@ -560,6 +588,16 @@ export function GameHUD({
                 M
               </kbd>
             </button>
+
+            {isOnline && onlineRoomCode && (
+              <div
+                title={`Mode Online · Kode Room ${onlineRoomCode}`}
+                className="pointer-events-auto flex items-center gap-1.5 rounded-lg border-2 border-[#d4af37] bg-[#153a2a]/95 px-2.5 py-1 text-[11px] font-extrabold text-[#f2d58a] shadow"
+              >
+                <Wifi className="h-3.5 w-3.5 text-[#4ade80]" aria-hidden="true" />
+                <span className="tracking-wider">{onlineRoomCode}</span>
+              </div>
+            )}
 
             {activeGlobalEvent && (
               <div
@@ -690,15 +728,17 @@ export function GameHUD({
               <span>Akhiri</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onResetGame}
-              title="Mulai ulang permainan"
-              aria-label="Mulai ulang permainan"
-              className="flex items-center justify-center rounded p-1.5 text-[#d9c8a9] transition-colors hover:bg-[#3d2c20] hover:text-white"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            {onlineRole !== 'guest' && (
+              <button
+                type="button"
+                onClick={onResetGame}
+                title="Mulai ulang permainan"
+                aria-label="Mulai ulang permainan"
+                className="flex items-center justify-center rounded p-1.5 text-[#d9c8a9] transition-colors hover:bg-[#3d2c20] hover:text-white"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           {playerPanelPosition === 'right' && (
@@ -886,7 +926,7 @@ export function GameHUD({
                   </button>
                 </div>
 
-                {humanPlayers.length > 1 && (
+                {!isOnline && humanPlayers.length > 1 && (
                   <div className="mt-2 flex flex-wrap items-center gap-1">
                     <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-[#d8e6dc]">
                       Kirim sbg:
@@ -1109,20 +1149,22 @@ export function GameHUD({
 
               {/* Classic Ivory Dice Readout + Auto Pilot Chip */}
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onToggleAutoPilot}
-                  aria-pressed={autoPilot}
-                  title="Toggle Auto Pilot"
-                  className={`flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-extrabold tracking-wide transition-colors ${
-                    autoPilot
-                      ? 'border-[#d4af37] bg-[#d4af37] text-[#1f1712]'
-                      : 'border-[#b89146]/60 bg-[#0d261b] text-[#e8dcc6] hover:bg-[#1e4a35]'
-                  }`}
-                >
-                  <Bot className="h-3 w-3" aria-hidden="true" />
-                  <span>{autoPilot ? 'AUTO ON' : 'AUTO'}</span>
-                </button>
+                {!isOnline && (
+                  <button
+                    type="button"
+                    onClick={onToggleAutoPilot}
+                    aria-pressed={autoPilot}
+                    title="Toggle Auto Pilot"
+                    className={`flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-extrabold tracking-wide transition-colors ${
+                      autoPilot
+                        ? 'border-[#d4af37] bg-[#d4af37] text-[#1f1712]'
+                        : 'border-[#b89146]/60 bg-[#0d261b] text-[#e8dcc6] hover:bg-[#1e4a35]'
+                    }`}
+                  >
+                    <Bot className="h-3 w-3" aria-hidden="true" />
+                    <span>{autoPilot ? 'AUTO ON' : 'AUTO'}</span>
+                  </button>
+                )}
 
                 <div className="flex items-center gap-1.5">
                   <span className="flex h-8 w-8 items-center justify-center rounded border-2 border-[#b89146] bg-[#fbf7ef] text-sm font-black text-[#2c2219] shadow-inner tabular-nums">

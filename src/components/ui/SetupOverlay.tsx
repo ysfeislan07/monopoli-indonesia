@@ -1,5 +1,27 @@
-import { BookOpen, Bot, Clock, Cpu, Newspaper, Play, RotateCcw, Target, Timer, Trash2, Trophy, Users, Wallet } from 'lucide-react';
-import { useState } from 'react';
+import {
+  BookOpen,
+  Bot,
+  Check,
+  Clock,
+  Copy,
+  Cpu,
+  Globe,
+  Link2,
+  LogOut,
+  Newspaper,
+  Play,
+  RotateCcw,
+  Target,
+  Timer,
+  Trash2,
+  Trophy,
+  UserPlus,
+  Users,
+  Wallet,
+  Wifi,
+  X,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
 import {
   COLOR_OPTIONS,
   PAWN_SHAPE_OPTIONS,
@@ -10,21 +32,54 @@ import type {
   AutoRollOption,
   BotDifficulty,
   GameRulesConfig,
+  OnlineLobbyMember,
+  OnlineRole,
+  PawnShape,
   PlayerSetupConfig,
   SavedMatchSnapshot,
 } from '../../types/game';
 import { formatRupiah } from '../../utils/format';
+import { getRoomInviteUrl, normalizeRoomCode } from '../../utils/onlineMultiplayer';
 
 interface SetupOverlayProps {
   savedMatch?: SavedMatchSnapshot | null;
   hallOfFameCount?: number;
   initialAutoRollSeconds?: AutoRollOption;
+  onlineRole?: OnlineRole;
+  onlineRoomCode?: string;
+  onlineLobbyMembers?: OnlineLobbyMember[];
+  onlineError?: string | null;
+  onlineStatusText?: string | null;
+  initialRoomCode?: string;
   onResumeMatch?: () => void;
   onDiscardSavedMatch?: () => void;
   onOpenRules?: () => void;
   onOpenHallOfFame?: () => void;
   onStartGame: (
     configs: PlayerSetupConfig[],
+    rules: GameRulesConfig,
+    autoRollSeconds: AutoRollOption
+  ) => void;
+  onCreateOnlineRoom?: (
+    hostProfile: PlayerSetupConfig,
+    startingMoney: number,
+    rules: GameRulesConfig,
+    autoRollSeconds: AutoRollOption
+  ) => void;
+  onJoinOnlineRoom?: (
+    roomCode: string,
+    guestProfile: {
+      name: string;
+      color: string;
+      colorName: string;
+      shape: PawnShape;
+    }
+  ) => void;
+  onToggleRoomBotSlot?: (slotIndex: number) => void;
+  onKickRoomGuest?: (peerId: string) => void;
+  onLeaveOnlineRoom?: () => void;
+  onStartOnlineGame?: (
+    startingMoney: number,
     rules: GameRulesConfig,
     autoRollSeconds: AutoRollOption
   ) => void;
@@ -61,13 +116,54 @@ export function SetupOverlay({
   savedMatch,
   hallOfFameCount = 0,
   initialAutoRollSeconds = 10,
+  onlineRole = 'none',
+  onlineRoomCode = '',
+  onlineLobbyMembers = [],
+  onlineError = null,
+  onlineStatusText = null,
+  initialRoomCode = '',
   onResumeMatch,
   onDiscardSavedMatch,
   onOpenRules,
   onOpenHallOfFame,
   onStartGame,
+  onCreateOnlineRoom,
+  onJoinOnlineRoom,
+  onToggleRoomBotSlot,
+  onKickRoomGuest,
+  onLeaveOnlineRoom,
+  onStartOnlineGame,
 }: SetupOverlayProps) {
-  const [mode, setMode] = useState<'pass_and_play' | 'vs_bot'>('vs_bot');
+  const [mode, setMode] = useState<'pass_and_play' | 'vs_bot' | 'online'>(() =>
+    initialRoomCode ? 'online' : 'vs_bot'
+  );
+  const [onlineTab, setOnlineTab] = useState<'create' | 'join'>(() =>
+    initialRoomCode ? 'join' : 'create'
+  );
+  const [joinCode, setJoinCode] = useState<string>(initialRoomCode);
+  const [onlineName, setOnlineName] = useState<string>(() =>
+    initialRoomCode ? 'Pemain Tamu' : 'Host'
+  );
+  const [onlineColor, setOnlineColor] = useState<string>(
+    initialRoomCode ? COLOR_OPTIONS[1].hex : COLOR_OPTIONS[0].hex
+  );
+  const [onlineColorName, setOnlineColorName] = useState<string>(
+    initialRoomCode ? COLOR_OPTIONS[1].name : COLOR_OPTIONS[0].name
+  );
+  const [onlineShape, setOnlineShape] = useState<PawnShape>(
+    initialRoomCode ? 'gunungan' : 'monas'
+  );
+  const [onlineStartingMoney, setOnlineStartingMoney] =
+    useState<number>(STARTING_MONEY);
+  const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
+
+  useEffect(() => {
+    if (initialRoomCode) {
+      setMode('online');
+      setOnlineTab('join');
+      setJoinCode(initialRoomCode);
+    }
+  }, [initialRoomCode]);
   const [playerCount, setPlayerCount] = useState<number>(2);
   const [configs, setConfigs] = useState<PlayerSetupConfig[]>(() =>
     PLAYER_PRESETS.map((p, idx) => ({
@@ -90,8 +186,14 @@ export function SetupOverlay({
     initialAutoRollSeconds
   );
 
-  const handleModeChange = (nextMode: 'pass_and_play' | 'vs_bot') => {
+  const handleModeChange = (
+    nextMode: 'pass_and_play' | 'vs_bot' | 'online'
+  ) => {
+    if (onlineRole !== 'none' && nextMode !== 'online') {
+      onLeaveOnlineRoom?.();
+    }
     setMode(nextMode);
+    if (nextMode === 'online') return;
     setConfigs((prev) =>
       prev.map((p, idx) => ({
         ...p,
@@ -104,6 +206,35 @@ export function SetupOverlay({
             : `Pemain ${idx + 1}`,
       }))
     );
+  };
+
+  const buildRules = (): GameRulesConfig => {
+    const durationMinutes =
+      durationPreset === 'unlimited'
+        ? null
+        : durationPreset === 'custom'
+          ? Math.max(1, Math.min(180, customMinutes || 1))
+          : Number(durationPreset);
+
+    return {
+      durationMinutes,
+      targetProperties: usePropertyTarget
+        ? Math.max(1, Math.min(28, targetProperties || 1))
+        : null,
+      targetMoney: useMoneyTarget
+        ? Math.max(500_000, targetMoney || 500_000)
+        : null,
+      botDifficulty,
+      enableGlobalEvents,
+    };
+  };
+
+  const copyText = (text: string, which: 'code' | 'link') => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(text).catch(() => {});
+      setCopiedField(which);
+      setTimeout(() => setCopiedField(null), 1800);
+    }
   };
 
   const updatePlayer = (idx: number, patch: Partial<PlayerSetupConfig>) => {
@@ -119,24 +250,7 @@ export function SetupOverlay({
   const activeConfigs = configs.slice(0, playerCount);
 
   const handleStart = () => {
-    const durationMinutes =
-      durationPreset === 'unlimited'
-        ? null
-        : durationPreset === 'custom'
-          ? Math.max(1, Math.min(180, customMinutes || 1))
-          : Number(durationPreset);
-
-    const rules: GameRulesConfig = {
-      durationMinutes,
-      targetProperties: usePropertyTarget
-        ? Math.max(1, Math.min(28, targetProperties || 1))
-        : null,
-      targetMoney: useMoneyTarget
-        ? Math.max(500_000, targetMoney || 500_000)
-        : null,
-      botDifficulty,
-      enableGlobalEvents,
-    };
+    const rules = buildRules();
 
     onStartGame(
       activeConfigs.map((p, i) => ({
@@ -148,6 +262,12 @@ export function SetupOverlay({
       autoRollSeconds
     );
   };
+
+  const onlineInviteUrl = onlineRoomCode ? getRoomInviteUrl(onlineRoomCode) : '';
+  const isLocalhost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1');
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#140e0a]/72 p-4">
@@ -246,46 +366,65 @@ export function SetupOverlay({
           <label className="mb-2 block text-[11px] font-bold uppercase tracking-widest text-[#5c4835]">
             Mode Permainan
           </label>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => handleModeChange('vs_bot')}
-              className={`flex flex-col items-center gap-1 rounded-lg px-3 py-3 text-center transition-all ${
+              className={`flex flex-col items-center gap-1 rounded-lg px-2 py-2.5 text-center transition-all ${
                 mode === 'vs_bot'
                   ? 'btn-bevel-emerald'
                   : 'btn-bevel-parchment opacity-85 hover:opacity-100'
               }`}
             >
               <Bot className="h-5 w-5" aria-hidden="true" />
-              <span className="font-display text-sm font-extrabold tracking-wide">
+              <span className="font-display text-xs font-extrabold tracking-wide sm:text-sm">
                 Vs Bot AI
               </span>
-              <span className="text-[11px] opacity-85">
-                Lawan komputer otomatis
+              <span className="text-[10px] opacity-85">
+                Lawan komputer
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => handleModeChange('pass_and_play')}
-              className={`flex flex-col items-center gap-1 rounded-lg px-3 py-3 text-center transition-all ${
+              className={`flex flex-col items-center gap-1 rounded-lg px-2 py-2.5 text-center transition-all ${
                 mode === 'pass_and_play'
                   ? 'btn-bevel-emerald'
                   : 'btn-bevel-parchment opacity-85 hover:opacity-100'
               }`}
             >
               <Users className="h-5 w-5" aria-hidden="true" />
-              <span className="font-display text-sm font-extrabold tracking-wide">
+              <span className="font-display text-xs font-extrabold tracking-wide sm:text-sm">
                 Pass &amp; Play
               </span>
-              <span className="text-[11px] opacity-85">
-                Main bergantian 2–4 orang
+              <span className="text-[10px] opacity-85">
+                1 perangkat 2–4 org
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleModeChange('online')}
+              className={`flex flex-col items-center gap-1 rounded-lg px-2 py-2.5 text-center transition-all ${
+                mode === 'online'
+                  ? 'btn-bevel-emerald'
+                  : 'btn-bevel-parchment opacity-85 hover:opacity-100'
+              }`}
+            >
+              <Globe className="h-5 w-5" aria-hidden="true" />
+              <span className="font-display text-xs font-extrabold tracking-wide sm:text-sm">
+                Main Online
+              </span>
+              <span className="text-[10px] opacity-85">
+                Room &amp; Link
               </span>
             </button>
           </div>
         </div>
 
-        {mode === 'vs_bot' && (
+        {(mode === 'vs_bot' ||
+          (mode === 'online' && onlineRole !== 'guest')) && (
           <div className="mb-4 rounded-lg border border-[#c8b288] bg-[#fbf7ef] p-3">
             <label className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-[#5c4835]">
               <Cpu className="h-3.5 w-3.5 text-[#8c6d32]" aria-hidden="true" />
@@ -323,88 +462,78 @@ export function SetupOverlay({
           </div>
         )}
 
-        {/* Player count */}
-        <div className="mb-4">
-          <label className="mb-2 block text-[11px] font-bold uppercase tracking-widest text-[#5c4835]">
-            Jumlah Pemain
-          </label>
-          <div className="grid grid-cols-3 gap-2.5">
-            {[2, 3, 4].map((count) => (
-              <button
-                key={count}
-                type="button"
-                onClick={() => setPlayerCount(count)}
-                className={`rounded-lg py-2 text-sm font-bold tabular-nums ${
-                  playerCount === count
-                    ? 'btn-bevel-brass'
-                    : 'btn-bevel-parchment'
-                }`}
-              >
-                {count} Pemain
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Player names, pawn colors & per-player starting money */}
-        <div className="mb-4 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="block text-[11px] font-bold uppercase tracking-widest text-[#5c4835]">
-              Pemain, Warna Bidak &amp; Uang Awal
-            </label>
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="text-[10px] font-semibold text-[#6e563a]">
-                Set Semua:
-              </span>
-              {MONEY_PRESETS.map((preset) => (
+        {/* Online Multiplayer Room Lobby OR Local Player Setup */}
+        {mode === 'online' ? (
+          <div className="mb-4 space-y-3 rounded-lg border-2 border-[#b89146] bg-[#fbf7ef] p-3.5">
+            {onlineRole === 'none' && (
+              <div className="grid grid-cols-2 gap-2">
                 <button
-                  key={preset.amount}
                   type="button"
-                  onClick={() => applyMoneyToAll(preset.amount)}
-                  className="btn-bevel-parchment rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
+                  onClick={() => setOnlineTab('create')}
+                  className={`rounded-lg py-2 text-xs font-extrabold ${
+                    onlineTab === 'create'
+                      ? 'btn-bevel-brass'
+                      : 'btn-bevel-parchment'
+                  }`}
                 >
-                  {preset.label}
+                  Buat Room (Host)
                 </button>
-              ))}
-            </div>
-          </div>
+                <button
+                  type="button"
+                  onClick={() => setOnlineTab('join')}
+                  className={`rounded-lg py-2 text-xs font-extrabold ${
+                    onlineTab === 'join'
+                      ? 'btn-bevel-brass'
+                      : 'btn-bevel-parchment'
+                  }`}
+                >
+                  Gabung Room (Tamu)
+                </button>
+              </div>
+            )}
 
-          {activeConfigs.map((player, idx) => {
-            const moneyVal = player.startingMoney ?? STARTING_MONEY;
-            return (
-              <div
-                key={idx}
-                className="space-y-2 rounded-lg border border-[#c8b288] bg-[#fbf7ef] p-2.5"
-              >
-                <div className="flex flex-wrap items-center gap-2.5">
+            {onlineError && (
+              <div className="rounded border border-[#9e1b22] bg-[#9e1b22]/10 px-3 py-2 text-xs font-bold text-[#9e1b22]">
+                {onlineError}
+              </div>
+            )}
+
+            {onlineStatusText && onlineRole === 'none' && (
+              <div className="rounded border border-[#b89146] bg-[#efe5d1] px-3 py-2 text-xs font-bold text-[#5c4835]">
+                {onlineStatusText}
+              </div>
+            )}
+
+            {/* Profile form before creating/joining */}
+            {onlineRole === 'none' && (
+              <div className="space-y-2.5 rounded-lg border border-[#c8b288] bg-white p-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
-                    value={player.name}
+                    value={onlineName}
                     maxLength={18}
-                    aria-label={`Nama pemain ${idx + 1}`}
-                    onChange={(e) => updatePlayer(idx, { name: e.target.value })}
-                    className="min-w-0 flex-1 rounded border border-[#c8b288] bg-white px-2.5 py-1.5 text-sm font-semibold text-[#2c2219] focus:border-[#9e1b22] focus:outline-none"
-                    placeholder={`Pemain ${idx + 1}`}
+                    aria-label="Nama pemain online"
+                    onChange={(e) => setOnlineName(e.target.value)}
+                    placeholder={
+                      onlineTab === 'create' ? 'Nama Host' : 'Nama Anda'
+                    }
+                    className="min-w-0 flex-1 rounded border border-[#c8b288] bg-[#fbf7ef] px-2.5 py-1.5 text-sm font-semibold text-[#2c2219] focus:border-[#9e1b22] focus:outline-none"
                   />
-                  {player.isBot && (
-                    <span className="rounded border border-[#b89146] bg-[#efe5d1] px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-[#5c4835]">
-                      BOT
-                    </span>
-                  )}
                   <div className="flex items-center gap-1.5">
                     {COLOR_OPTIONS.map((c) => {
-                      const selected = player.color === c.hex;
+                      const selected = onlineColor === c.hex;
                       return (
                         <button
                           key={c.hex}
                           type="button"
-                          aria-label={`Pilih warna ${c.name} untuk pemain ${idx + 1}`}
-                          onClick={() =>
-                            updatePlayer(idx, { color: c.hex, colorName: c.name })
-                          }
+                          aria-label={`Pilih warna ${c.name}`}
+                          onClick={() => {
+                            setOnlineColor(c.hex);
+                            setOnlineColorName(c.name);
+                          }}
                           className={`h-6 w-6 rounded-full border border-[#2c2219]/30 transition-transform ${
                             selected
-                              ? 'scale-110 ring-2 ring-[#b89146] ring-offset-2 ring-offset-[#fbf7ef]'
+                              ? 'scale-110 ring-2 ring-[#b89146] ring-offset-2 ring-offset-white'
                               : 'opacity-75 hover:opacity-100'
                           }`}
                           style={{ backgroundColor: c.hex }}
@@ -414,36 +543,6 @@ export function SetupOverlay({
                   </div>
                 </div>
 
-                {/* Per-player starting money */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dotted border-[#2c2219]/20 pt-2 text-xs">
-                  <span className="flex items-center gap-1.5 font-bold text-[#5c4835]">
-                    <Wallet className="h-3.5 w-3.5 text-[#8c6d32]" aria-hidden="true" />
-                    Uang Awal
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={50000}
-                      step={50000}
-                      value={moneyVal}
-                      aria-label={`Uang awal ${player.name || `Pemain ${idx + 1}`}`}
-                      onChange={(e) =>
-                        updatePlayer(idx, {
-                          startingMoney: Math.max(
-                            50_000,
-                            Number(e.target.value) || 50_000
-                          ),
-                        })
-                      }
-                      className="w-28 rounded border border-[#c8b288] bg-white px-2 py-1 text-right font-extrabold text-[#2c2219] tabular-nums focus:border-[#9e1b22] focus:outline-none"
-                    />
-                    <span className="min-w-22 text-right font-extrabold text-[#1b5e3f] tabular-nums">
-                      {formatRupiah(moneyVal)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Nusantara Pawn Silhouette Selector */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dotted border-[#2c2219]/20 pt-2 text-xs">
                   <span className="font-bold text-[#5c4835]">Bidak 3D</span>
                   <div className="flex flex-wrap gap-1">
@@ -451,9 +550,9 @@ export function SetupOverlay({
                       <button
                         key={opt.value}
                         type="button"
-                        onClick={() => updatePlayer(idx, { shape: opt.value })}
+                        onClick={() => setOnlineShape(opt.value)}
                         className={`rounded px-2 py-0.5 text-[11px] font-bold ${
-                          player.shape === opt.value
+                          onlineShape === opt.value
                             ? 'btn-bevel-brass'
                             : 'btn-bevel-parchment opacity-85 hover:opacity-100'
                         }`}
@@ -463,10 +562,410 @@ export function SetupOverlay({
                     ))}
                   </div>
                 </div>
+
+                {onlineTab === 'create' ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dotted border-[#2c2219]/20 pt-2 text-xs">
+                      <span className="flex items-center gap-1.5 font-bold text-[#5c4835]">
+                        <Wallet
+                          className="h-3.5 w-3.5 text-[#8c6d32]"
+                          aria-hidden="true"
+                        />
+                        Uang Awal Semua
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {MONEY_PRESETS.map((preset) => (
+                          <button
+                            key={preset.amount}
+                            type="button"
+                            onClick={() => setOnlineStartingMoney(preset.amount)}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                              onlineStartingMoney === preset.amount
+                                ? 'btn-bevel-brass'
+                                : 'btn-bevel-parchment'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateOnlineRoom?.(
+                          {
+                            name: onlineName.trim() || 'Host',
+                            color: onlineColor,
+                            colorName: onlineColorName,
+                            shape: onlineShape,
+                            isBot: false,
+                            startingMoney: onlineStartingMoney,
+                          },
+                          onlineStartingMoney,
+                          buildRules(),
+                          autoRollSeconds
+                        )
+                      }
+                      className="btn-bevel-emerald flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-extrabold tracking-wide"
+                    >
+                      <Wifi className="h-4 w-4" aria-hidden="true" />
+                      Buat Room Online
+                    </button>
+                  </>
+                ) : (
+                  <div className="space-y-2 border-t border-dotted border-[#2c2219]/20 pt-2">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5c4835]">
+                      Masukkan Kode Room
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={joinCode}
+                        maxLength={6}
+                        onChange={(e) =>
+                          setJoinCode(normalizeRoomCode(e.target.value))
+                        }
+                        placeholder="CONTOH: K7M9P2"
+                        className="min-w-0 flex-1 rounded border-2 border-[#b89146] bg-[#fbf7ef] px-3 py-2 text-center font-display text-base font-black tracking-[0.25em] text-[#2c2219] uppercase focus:border-[#9e1b22] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={normalizeRoomCode(joinCode).length < 4}
+                        onClick={() =>
+                          onJoinOnlineRoom?.(normalizeRoomCode(joinCode), {
+                            name: onlineName.trim() || 'Pemain Tamu',
+                            color: onlineColor,
+                            colorName: onlineColorName,
+                            shape: onlineShape,
+                          })
+                        }
+                        className="btn-bevel-emerald shrink-0 rounded-lg px-4 py-2 text-xs font-extrabold disabled:opacity-45"
+                      >
+                        Gabung
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-            );
-          })}
-        </div>
+            )}
+
+            {/* Active Host or Guest Room Lobby */}
+            {onlineRole !== 'none' && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-[#1b5e3f] bg-[#e6f0ea] px-3 py-2.5">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-[#153a2a]">
+                      <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
+                      {onlineRole === 'host'
+                        ? 'Room Aktif (Anda Host)'
+                        : 'Terhubung ke Room'}
+                    </div>
+                    <div className="font-display text-xl font-black tracking-[0.22em] text-[#2c2219]">
+                      {onlineRoomCode}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copyText(onlineRoomCode, 'code')}
+                      className="btn-bevel-parchment flex items-center gap-1 rounded px-2.5 py-1.5 text-[11px] font-extrabold"
+                    >
+                      {copiedField === 'code' ? (
+                        <Check className="h-3.5 w-3.5 text-[#1b5e3f]" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {copiedField === 'code' ? 'Tersalin' : 'Salin Kode'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => copyText(onlineInviteUrl, 'link')}
+                      className="btn-bevel-brass flex items-center gap-1 rounded px-2.5 py-1.5 text-[11px] font-extrabold"
+                    >
+                      {copiedField === 'link' ? (
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {copiedField === 'link' ? 'Link Disalin' : 'Salin Link'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onLeaveOnlineRoom?.()}
+                      className="btn-bevel-crimson flex items-center gap-1 rounded px-2.5 py-1.5 text-[11px] font-extrabold"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      Keluar
+                    </button>
+                  </div>
+                </div>
+
+                {onlineRole === 'host' && isLocalhost && (
+                  <p className="rounded border border-[#d97706]/50 bg-[#fef3c7] px-2.5 py-1.5 text-[11px] font-semibold text-[#78350f]">
+                    Anda sedang membuka via <code>localhost</code>. Untuk bermain dari HP/laptop lain di Wi-Fi, buka menggunakan IP lokal komputer atau deploy ke Vercel/Netlify agar link undangan bisa dibuka teman.
+                  </p>
+                )}
+
+                {/* Live 4-slot Lobby Roster */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5c4835]">
+                    Pemain di Room ({onlineLobbyMembers.length}/4)
+                  </div>
+                  {[0, 1, 2, 3].map((slotIdx) => {
+                    const member = onlineLobbyMembers.find(
+                      (m) => m.slotIndex === slotIdx
+                    );
+                    if (!member) {
+                      return (
+                        <div
+                          key={slotIdx}
+                          className="flex items-center justify-between rounded border border-dashed border-[#c8b288] bg-white/70 px-3 py-2 text-xs text-[#8c7a62]"
+                        >
+                          <span>Slot {slotIdx + 1} · Menunggu pemain masuk...</span>
+                          {onlineRole === 'host' && onToggleRoomBotSlot && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleRoomBotSlot(slotIdx)}
+                              className="btn-bevel-parchment flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-extrabold text-[#2c2219]"
+                            >
+                              <UserPlus className="h-3 w-3" aria-hidden="true" />
+                              + Bot AI
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={slotIdx}
+                        className="flex items-center justify-between rounded border border-[#c8b288] bg-white px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-3 w-3 rounded-full border border-[#2c2219]/30"
+                            style={{ backgroundColor: member.color }}
+                          />
+                          <span className="font-display font-black text-[#2c2219]">
+                            {member.name}
+                          </span>
+                          {member.isHost && (
+                            <span className="rounded bg-[#153a2a] px-1.5 py-0.2 text-[9px] font-extrabold text-[#f2d58a]">
+                              HOST
+                            </span>
+                          )}
+                          {member.isBot && (
+                            <span className="rounded border border-[#b89146] bg-[#efe5d1] px-1.5 py-0.2 text-[9px] font-extrabold text-[#5c4835]">
+                              BOT
+                            </span>
+                          )}
+                          {!member.isHost && !member.isBot && (
+                            <span className="rounded bg-[#1b5e3f]/15 px-1.5 py-0.2 text-[9px] font-extrabold text-[#1b5e3f]">
+                              ONLINE
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-semibold uppercase text-[#6e563a]">
+                            {member.shape}
+                          </span>
+                          {onlineRole === 'host' &&
+                            member.isBot &&
+                            onToggleRoomBotSlot && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleRoomBotSlot(slotIdx)}
+                                title="Hapus Bot"
+                                className="rounded p-0.5 text-[#9e1b22] hover:bg-[#9e1b22]/10"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          {onlineRole === 'host' &&
+                            !member.isHost &&
+                            !member.isBot &&
+                            member.peerId &&
+                            onKickRoomGuest && (
+                              <button
+                                type="button"
+                                onClick={() => onKickRoomGuest(member.peerId!)}
+                                title="Keluarkan pemain"
+                                className="rounded p-0.5 text-[#9e1b22] hover:bg-[#9e1b22]/10"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {onlineRole === 'guest' && (
+                  <div className="rounded-lg border border-[#b89146] bg-[#efe5d1] px-3 py-2.5 text-center text-xs font-extrabold text-[#5c4835]">
+                    Menunggu Host memulai permainan...
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Player count */}
+            <div className="mb-4">
+              <label className="mb-2 block text-[11px] font-bold uppercase tracking-widest text-[#5c4835]">
+                Jumlah Pemain
+              </label>
+              <div className="grid grid-cols-3 gap-2.5">
+                {[2, 3, 4].map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    onClick={() => setPlayerCount(count)}
+                    className={`rounded-lg py-2 text-sm font-bold tabular-nums ${
+                      playerCount === count
+                        ? 'btn-bevel-brass'
+                        : 'btn-bevel-parchment'
+                    }`}
+                  >
+                    {count} Pemain
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Player names, pawn colors & per-player starting money */}
+            <div className="mb-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-[11px] font-bold uppercase tracking-widest text-[#5c4835]">
+                  Pemain, Warna Bidak &amp; Uang Awal
+                </label>
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[10px] font-semibold text-[#6e563a]">
+                    Set Semua:
+                  </span>
+                  {MONEY_PRESETS.map((preset) => (
+                    <button
+                      key={preset.amount}
+                      type="button"
+                      onClick={() => applyMoneyToAll(preset.amount)}
+                      className="btn-bevel-parchment rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {activeConfigs.map((player, idx) => {
+                const moneyVal = player.startingMoney ?? STARTING_MONEY;
+                return (
+                  <div
+                    key={idx}
+                    className="space-y-2 rounded-lg border border-[#c8b288] bg-[#fbf7ef] p-2.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <input
+                        type="text"
+                        value={player.name}
+                        maxLength={18}
+                        aria-label={`Nama pemain ${idx + 1}`}
+                        onChange={(e) => updatePlayer(idx, { name: e.target.value })}
+                        className="min-w-0 flex-1 rounded border border-[#c8b288] bg-white px-2.5 py-1.5 text-sm font-semibold text-[#2c2219] focus:border-[#9e1b22] focus:outline-none"
+                        placeholder={`Pemain ${idx + 1}`}
+                      />
+                      {player.isBot && (
+                        <span className="rounded border border-[#b89146] bg-[#efe5d1] px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-[#5c4835]">
+                          BOT
+                        </span>
+                      )}
+                      <div className="flex items-center gap-1.5">
+                        {COLOR_OPTIONS.map((c) => {
+                          const selected = player.color === c.hex;
+                          return (
+                            <button
+                              key={c.hex}
+                              type="button"
+                              aria-label={`Pilih warna ${c.name} untuk pemain ${idx + 1}`}
+                              onClick={() =>
+                                updatePlayer(idx, { color: c.hex, colorName: c.name })
+                              }
+                              className={`h-6 w-6 rounded-full border border-[#2c2219]/30 transition-transform ${
+                                selected
+                                  ? 'scale-110 ring-2 ring-[#b89146] ring-offset-2 ring-offset-[#fbf7ef]'
+                                  : 'opacity-75 hover:opacity-100'
+                              }`}
+                              style={{ backgroundColor: c.hex }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Per-player starting money */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dotted border-[#2c2219]/20 pt-2 text-xs">
+                      <span className="flex items-center gap-1.5 font-bold text-[#5c4835]">
+                        <Wallet className="h-3.5 w-3.5 text-[#8c6d32]" aria-hidden="true" />
+                        Uang Awal
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={50000}
+                          step={50000}
+                          value={moneyVal}
+                          aria-label={`Uang awal ${player.name || `Pemain ${idx + 1}`}`}
+                          onChange={(e) =>
+                            updatePlayer(idx, {
+                              startingMoney: Math.max(
+                                50_000,
+                                Number(e.target.value) || 50_000
+                              ),
+                            })
+                          }
+                          className="w-28 rounded border border-[#c8b288] bg-white px-2 py-1 text-right font-extrabold text-[#2c2219] tabular-nums focus:border-[#9e1b22] focus:outline-none"
+                        />
+                        <span className="min-w-22 text-right font-extrabold text-[#1b5e3f] tabular-nums">
+                          {formatRupiah(moneyVal)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Nusantara Pawn Silhouette Selector */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dotted border-[#2c2219]/20 pt-2 text-xs">
+                      <span className="font-bold text-[#5c4835]">Bidak 3D</span>
+                      <div className="flex flex-wrap gap-1">
+                        {PAWN_SHAPE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => updatePlayer(idx, { shape: opt.value })}
+                            className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                              player.shape === opt.value
+                                ? 'btn-bevel-brass'
+                                : 'btn-bevel-parchment opacity-85 hover:opacity-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {(mode !== 'online' || onlineRole === 'host') && (
+          <>
 
         {/* Game Duration Presets + Custom */}
         <div className="mb-4">
@@ -626,14 +1125,36 @@ export function SetupOverlay({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleStart}
-          className="btn-bevel-crimson font-display flex w-full items-center justify-center gap-2.5 rounded-lg px-4 py-3.5 text-base font-extrabold tracking-wider"
-        >
-          <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-          MULAI PERMAINAN
-        </button>
+        {mode !== 'online' ? (
+          <button
+            type="button"
+            onClick={handleStart}
+            className="btn-bevel-crimson font-display flex w-full items-center justify-center gap-2.5 rounded-lg px-4 py-3.5 text-base font-extrabold tracking-wider"
+          >
+            <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+            MULAI PERMAINAN
+          </button>
+        ) : onlineRole === 'host' ? (
+          <button
+            type="button"
+            disabled={onlineLobbyMembers.length < 2}
+            onClick={() =>
+              onStartOnlineGame?.(
+                onlineStartingMoney,
+                buildRules(),
+                autoRollSeconds
+              )
+            }
+            className="btn-bevel-crimson font-display flex w-full items-center justify-center gap-2.5 rounded-lg px-4 py-3.5 text-base font-extrabold tracking-wider disabled:opacity-45"
+          >
+            <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+            {onlineLobbyMembers.length < 2
+              ? 'TUNGGU MINIMAL 2 PEMAIN...'
+              : `MULAI PERMAINAN ONLINE (${onlineLobbyMembers.length} PEMAIN)`}
+          </button>
+        ) : null}
+          </>
+        )}
       </div>
     </div>
   );
